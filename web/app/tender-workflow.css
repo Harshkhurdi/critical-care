@@ -1,0 +1,28 @@
+.verification-fields { display: grid; width: 100%; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.evidence-items { display: grid; width: 100%; gap: 8px; margin: 0; padding: 8px; border: 1px solid var(--subtle-border); border-radius: 8px; }
+.evidence-items legend { padding-inline: 4px; color: var(--soft-text); font-size: 12px; }
+.evidence-items label { display: flex; align-items: flex-start; gap: 8px; }
+.evidence-items input { flex: none; }
+.evidence-items small { display: block; color: var(--muted); margin-top: 3px; }
+.tender-context { display: block; margin-block: 4px; color: var(--muted); font-size: 11px; }
+.tender-export-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 7px; }
+.tender-controls { padding-inline: 17px; border-bottom: 1px solid var(--subtle-border); }
+.tender-controls > summary { padding-block: 11px; font-size: 12px; font-weight: 670; cursor: pointer; }
+.tender-controls > summary:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.tender-filters { display: grid; grid-template-columns: minmax(min(100%, 170px), 1fr) minmax(0, 3fr); align-items: start; gap: 12px; padding-bottom: 12px; }
+.tender-category-filter { display: grid; gap: 6px; margin: 0; border: 1px solid var(--subtle-border); border-radius: 8px; }
+.tender-category-filter legend { font-size: 12px; color: var(--soft-text); }
+.tender-category-filter p, .tender-views p, .tender-table-message { font-size: 12px; color: var(--muted); }
+.tender-filter-check { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.tender-filter-check input { margin: 0; flex: none; }
+.tender-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); align-items: end; gap: 10px; }
+.tender-filter-grid label { display: grid; gap: 5px; min-width: 0; font-size: 12px; }
+.tender-filter-grid input, .tender-views input { min-height: 37px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--panel); font-size: 12px; }
+.tender-views { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-bottom: 12px; }
+.tender-table-message { padding: 10px 17px; }
+@media (max-width: 600px) {
+  .tender-filters { grid-template-columns: minmax(0, 1fr); }
+  .tender-export-actions { gap: 4px; }
+  .tender-export-actions button { padding-inline: 7px; gap: 4px; }
+  .tender-export-actions svg { width: 13px; height: 13px; }
+}

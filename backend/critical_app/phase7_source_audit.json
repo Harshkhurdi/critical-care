@@ -1,0 +1,94 @@
+{
+  "icmr": {
+    "url": "https://www.icmr.gov.in/tenders",
+    "classification": "automated_partial",
+    "checked_date": "2026-11-29",
+    "detail": "Quick reads page one and Deep reads pages one through four of the institutional register. The reviewed capture has 50 entries per page. One general medical-equipment listing on page four, GEM/2026/B/8107271, is for the Mumbai institute. Earlier pages, separate CPPP and GeM publications, original schedules and delivery require further evidence."
+  },
+  "gmc-patiala": {
+    "url": "https://tenders.gmcpatiala.edu.in/",
+    "classification": "automated_partial",
+    "checked_date": "2026-11-29",
+    "detail": "The college table returned 95 rows, 94 distinct observations and six observations sharing ambiguous document URLs. All distinct rows showed Active and the latest displayed closing date was 22 October 2026. The adapter records the dates and document links and requires independent status, tender identity and equipment evidence."
+  },
+  "nhm-punjab": {
+    "url": "https://nhm.punjab.gov.in/nhmwebsite/tender.php",
+    "classification": "automated_partial",
+    "checked_date": "2026-11-29",
+    "detail": "The public Active and Closed sections returned 11 and 13 observations respectively. The reviewed rows yielded no configured equipment candidate. Section placement is listing context. Check exact dates, documents and independently published State Health Society bids in Punjab eProcurement."
+  },
+  "skims": {
+    "url": "https://skims.ac.in/index.php?Itemid=59&id=51%3Achief-of-materials&option=com_content&view=category",
+    "classification": "automated_partial",
+    "checked_date": "2026-11-29",
+    "detail": "Quick covers the first page of the SKIMS Soura Imports, Purchase I and Purchase II registers. Deep adds the second page of each. The three first pages returned 20 listings each, including the cancellation of GEM/2026/B/7610104 for mid-end ventilators. Up to three relevant details per listing page supply related-document links. Other departments and later pages remain outside the bounded plan."
+  },
+  "punjab-dmer": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "punjab-eproc",
+    "checked_date": "2026-11-29",
+    "detail": "The legacy departmental page contains the June 2013 Amritsar equipment item. Punjab eProcurement's public organisation index displayed seven department entries on 24 November. Select the named institution. AIMS Mohali anaesthesia machinery 2025_DMER_132584_1 and BFUHS for GGSMCH 2026_DMER_175084_1 establish earlier publication. The broader portal scan has limited public scope."
+  },
+  "gmc-anantnag": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "jk-etenders",
+    "checked_date": "2026-11-29",
+    "detail": "The college's official orthopaedic implants notice directs submissions to JK eTenders. The state portal names Govt Medical College Anantnag under Health and Medical Education, including e-NIT 08 GMCA of 2026 for sutures. The college archive also mirrors historical GeM service bids. Whole-archive coverage and current configured equipment remain unverified."
+  },
+  "nhm-jk": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "jk-etenders",
+    "checked_date": "2026-11-29",
+    "detail": "The departmental register contains audit, vehicle and historical notices. JK eTenders lists the State Health Society NHM J and K through its district branches, including 2026_HME_306458_1 for a dialysis water-treatment plant. JKMSCL lists the separate NHM call-centre service NIT/JKMSCL/TELERAD/2026/704. These examples establish publication routes within limited scope."
+  },
+  "gmsh-sector16": {
+    "url": "https://chdpr.gov.in/advertisments/tenders",
+    "classification": "temporarily_unavailable",
+    "checked_date": "2026-11-29",
+    "detail": "The Chandigarh Public Relations robots endpoint again returned HTTP 500 to the application client. The public index contains State Health Society notices and older oxygen and vacuum works. Chandigarh eTenders independently names the hospital as a site for renovation and mortuary maintenance. Use both official pages manually and check the exact issuer and purchased item."
+  },
+  "bfuhs": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "punjab-eproc",
+    "checked_date": "2026-11-29",
+    "detail": "The university www robots check failed to connect, the apex tender archive returned HTTP 404, and the linked university viewer returned HTTP 404. Punjab eProcurement names Baba Farid University of Health Sciences under DMER and carries exact records including 2026_DMER_175084_1 and its elapsed revised October deadline. Use the BFUHS branch and check the original and corrigenda."
+  },
+  "ggsmch": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "punjab-eproc",
+    "checked_date": "2026-11-29",
+    "detail": "The college homepage returned the Tender/Quotations link to the BFUHS viewer. The viewer returned HTTP 404. The official Punjab eProcurement corrigendum 2026_DMER_175084_1 names an ABG machine rental for GGSMCH Faridkot. Its revised deadline was 10 October 2026 at 13:30 IST. Search the BFUHS branch and Faridkot to check later publications."
+  },
+  "tmc": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "checked_date": "2026-11-29",
+    "detail": "The institutional homepage and public tender data responded. Tata Memorial Centre's policy requires permission before reproducing portal content. CPPP independently publishes the TMC Mohali branch, including historical video laryngoscope and bronchoscope record 2026_TMC_908131_1. Use CPPP for official originals, amendments and stages while permission for institutional reuse is unresolved."
+  },
+  "gmc-jammu": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "jk-etenders",
+    "checked_date": "2026-11-29",
+    "detail": "The application client could not connect to the institutional robots endpoint. JK eTenders lists the GMC Jammu and Associated Hospitals Purchase Committee. The published November register includes 2026_HME_329117_1 for medical gases and 2026_HME_329852_1 for inpatient diet. Use the committee branch for documents and amendments, within the state portal's public scope."
+  },
+  "gmc-srinagar": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "jk-etenders",
+    "checked_date": "2026-11-29",
+    "detail": "The college register responded and showed four generic notices with July 2024 deadlines. Associated Hospitals order 821 AH of 2025 names e-tender and GeM publishing. JK eTenders publishes college committee notices and JKMSCL lists ophthalmology procurement NIT/JKMSCL/M&E/2026/707. Use those named routes for later records and verify exact hospital and scope."
+  },
+  "gmc-rajouri": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "jk-etenders",
+    "checked_date": "2026-11-29",
+    "detail": "The institutional robots check timed out. JK eTenders lists Chief Accounts Officer GMC Rajouri as the tender inviting authority for 2026_HME_306458_1, a historical dialysis water-treatment plant at Kheora. The separate CSSD project 2026_PWDJK_327716_1 was issued by the works department. Inspect issuer, corrigenda and device scope in the state portal."
+  }
+}

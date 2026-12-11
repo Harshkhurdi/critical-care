@@ -1,0 +1,88 @@
+# HITES archive group 1061
+
+## Official scope and validation
+
+HITES published **Procurement of Various Medical Equipment for Department of Onco-Anaesthesia, Pain and Palliative Medicine and on behalf of NCI-AIIMS, Jhajjar-Campus** under archive record `1061`. The archive's reference field says `Bid Document`. The HITES Tender List independently identifies 16 GeM bids, each with its own bid number, item, quantity and issue date. The Tender List and the archive's public download control establish the group relationship. The group covers a January 2023 procurement program for NCI-AIIMS, Jhajjar, Haryana, with HITES as procuring organization. [HITES archive](https://hllhites.com/tenders/archieveTender) · [Official Tender List](https://api.hllhites.com/data/HITES/tenders/_1456904961.pdf) · [Official bid bundle](https://api.hllhites.com/data/HITES/tenders/_36078429.zip)
+
+On 5 December 2026 at 09:48 IST, the app's public HITES archive search for *Jhajjar* reported 66 matching rows. Group 1061 appeared at position 16 on the first displayed page. The exact document checkpoint fetched the publisher's download list, all 14 linked HITES files, 16 exact GeM buyer terms and three selected GeM product specifications. The review covered bids issued 23–24 January 2023 and HITES notices through 19 July 2023. The official archive and attached primary files were reachable through the app's existing source access checks. [HITES archive](https://hllhites.com/tenders/archieveTender)
+
+The original ZIP is 1,474,645 bytes and its SHA-256 is `1e1b690bde2f86b1a7c46cf99099552b5520b8874abfe23f9758e4fd7c912d84`. Native text extraction on the unmodified members recovered the first-page labeled bid number, deadline, purchase item and total. Each followed the same independently corroborated chain through the HITES Tender List and the GeM bid's own exact-reference buyer terms. The archived PDF byte streams were retained with the four leading spaces intact. [Official bid bundle](https://api.hllhites.com/data/HITES/tenders/_36078429.zip)
+
+The 16 cover sheets give a New Delhi consignee/reporting entry with matching quantities and 60 delivery days. Part V of the linked GeM buyer terms explicitly directs delivery at the site designated by the relevant department at National Cancer Institute–AIIMS (Jhajjar Campus), Badsha Village, Jhajjar, Haryana. All 16 terms also contain price-schedule requirements and blank schedules. The archive did not establish submitted prices, actual deliveries, or contract awards. [Portable ventilator buyer terms](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3020212/CLM0010/ATCFinal_83754803-89c1-4bf1-8f491674296115104_buyer9.hitsl.up.docx)
+
+## Individual file outcomes
+
+All 16 members are original historical GeM bid documents. This table shows the submission deadline in each original and the latest deadline or cancellation established by the **HITES** documents for that exact bid. All times are IST. Quantities are units sought in the bids. The exact attachment link in each original supports the specified Jhajjar contractual delivery destination. [Official Tender List](https://api.hllhites.com/data/HITES/tenders/_1456904961.pdf)
+
+| Lot | GeM bid | Original ZIP member | Equipment and quantity | Issued | Original deadline | Latest HITES outcome | Exact buyer terms |
+|---:|---|---|---|---|---|---|---|
+| 1 | `GEM/2023/B/3020052` | `GEM_2023_B_3020052_Patient warming system.pdf` | Patient Warming System × 39 (outside tracked categories) | 23 Jan | 15 Feb 15:00 | [Cancelled 1 May](https://api.hllhites.com/data/HITES/tenders/_259817478.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3020052/CLM0010/ATCFinal_7c596fed-2ac9-4de3-a6a91674297428096_buyer9.hitsl.up.docx) |
+| 2 | `GEM/2023/B/3027487` | `GEM_2023_B_3027487_DVT_Pump.pdf` | DVT pump × 41 (outside tracked categories) | 23 Jan | 17 Feb 15:00 | [18 Apr 15:00](https://api.hllhites.com/data/HITES/tenders/_1546251543.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3027487/CLM0010/ATCFinal_c3c15b84-fe28-4c02-85f71674475813615_buyer9.hitsl.up.docx) |
+| 3 | `GEM/2023/B/3027587` | `GEM_2023_B_3027587_Crash_Cart.pdf` | Crash Cart × 28 (outside tracked categories) | 23 Jan | 17 Feb 15:00 | [18 Apr 15:00](https://api.hllhites.com/data/HITES/tenders/_1546251543.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3027587/CLM0010/ATCFinal_25d9b003-2bc3-49f1-a7931674476610281_buyer9.hitsl.up.docx) |
+| 4 | `GEM/2023/B/3027660` | `GEM_2023_B_3027660_Defibrillator.pdf` | Defibrillator with CPR monitoring and Transcutaneous pacing × 30 | 23 Jan | 17 Feb 15:00 | [04 Aug 15:00](https://api.hllhites.com/data/HITES/tenders/_2132425427.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3027660/CLM0010/ATCFinal_c6744b5c-4c60-4746-a2db1674477227447_buyer9.hitsl.up.docx) |
+| 5 | `GEM/2023/B/3020212` | `GEM_2023_B_3020212_Portable Ventilator.pdf` | Portable Ventilator × 12 | 23 Jan | 15 Feb 15:00 | [18 Apr 15:00](https://api.hllhites.com/data/HITES/tenders/_1546251543.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3020212/CLM0010/ATCFinal_83754803-89c1-4bf1-8f491674296115104_buyer9.hitsl.up.docx) |
+| 6 | `GEM/2023/B/3020284` | `GEM_2023_B_3020284_Video_laryngoscope.pdf` | Video Laryngoscope × 13 (outside tracked categories) | 23 Jan | 15 Feb 15:00 | [19 May 15:00](https://api.hllhites.com/data/HITES/tenders/_259817478.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3020284/CLM0010/ATCFinal_a685ac10-ab3e-4359-bf311674296889112_buyer9.hitsl.up.docx) |
+| 7 | `GEM/2023/B/3020361` | `GEM_2023_B_3020361_ECG_Machine.pdf` | ECG Machine × 7 (outside tracked categories) | 23 Jan | 15 Feb 15:00 | [04 Aug 15:00](https://api.hllhites.com/data/HITES/tenders/_2132425427.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3020361/CLM0010/ATCFinal_88924b9c-a190-4cef-aaf31674297205711_buyer9.hitsl.up.docx) |
+| 8 | `GEM/2023/B/3030728` | `GEM_2023_B_3030728_Mobile_patient transport system.pdf` | Mobile patient transport system × 11 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [18 Apr 15:00](https://api.hllhites.com/data/HITES/tenders/_1546251543.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3030728/CLM0010/ATCFinal_c3a22b3d-1870-4373-ae7e1674547038363_buyer9.hitsl.up.docx) |
+| 9 | `GEM/2023/B/3030820` | `GEM_2023_B_3030820_ABG_Machine.pdf` | ABG machine × 2 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [04 Aug 15:00](https://api.hllhites.com/data/HITES/tenders/_2132425427.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3030820/CLM0010/ATCFinal_87fcfa13-2615-47af-88681674547503467_buyer9.hitsl.up.docx) |
+| 10 | `GEM/2023/B/3030887` | `GEM_2023_B_3030887_Diffcult airway cart.pdf` | Difficult airway cart × 17 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [18 Apr 15:00](https://api.hllhites.com/data/HITES/tenders/_1546251543.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3030887/CLM0010/ATCFinal_e180151e-0630-4d0f-80831674548011544_buyer9.hitsl.up.docx) |
+| 11 | `GEM/2023/B/3030951` | `GEM_2023_B_3030951_Radio_frequency_ablation.pdf` | Radio frequency ablation × 1 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [04 May 15:00](https://api.hllhites.com/data/HITES/tenders/_1369885203.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3030951/CLM0010/ATCFinal_e86db9d3-3856-4eba-90111674548486691_buyer9.hitsl.up.docx) |
+| 12 | `GEM/2023/B/3031041` | `GEM_2023_B_3031041_Thrombolelasto gram (TEG).pdf` | THROMBOELASTOGRAM × 2 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [19 May 15:00](https://api.hllhites.com/data/HITES/tenders/_259817478.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3031041/CLM0010/ATCFinal_251d8aac-164e-4a6d-98981674549331043_buyer9.hitsl.up.docx) |
+| 13 | `GEM/2023/B/3031158` | `GEM_2023_B_3031158_High_Frequency_Ventilator.pdf` | High Frequency ventilator × 6 | 24 Jan | 18 Feb 15:00 | [19 May 15:00](https://api.hllhites.com/data/HITES/tenders/_259817478.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3031158/CLM0010/ATCFinal_daf93002-ad8b-46d1-b9db1674550252445_buyer9.hitsl.up.docx) |
+| 14 | `GEM/2023/B/3032607` | `GEM_2023_B_3032607_PCA_Pump.pdf` | PCA Pump × 10 (syringe-driven PCA) | 24 Jan | 18 Feb 15:00 | [04 May 15:00](https://api.hllhites.com/data/HITES/tenders/_1369885203.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3032607/CLM0010/ATCFinal_3e47be2e-907a-4efd-8cab1674559255084_buyer9.hitsl.up.docx) |
+| 15 | `GEM/2023/B/3032681` | `GEM_2023_B_3032681_Peripheral Nerve stimulator.pdf` | Peripheral Nerve Stimulator × 9 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [04 May 15:00](https://api.hllhites.com/data/HITES/tenders/_1369885203.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3032681/CLM0010/ATCFinal_d58880fc-f082-4d32-a20c1674559907393_buyer9.hitsl.up.docx) |
+| 16 | `GEM/2023/B/3032773` | `GEM_2023_B_3032773_Fluid warming cabinet.pdf` | Fluid warming cabinet × 6 (outside tracked categories) | 24 Jan | 18 Feb 15:00 | [19 May 15:00](https://api.hllhites.com/data/HITES/tenders/_259817478.pdf) | [ATC](https://fulfilment.gem.gov.in/contract/slafds?fileDownloadPath=SLA_UPLOAD_PATH/2023/Jan/GEM_2023_B_3032773/CLM0010/ATCFinal_b6458b34-3bdc-41c0-89841674560295200_buyer9.hitsl.up.docx) |
+
+The four tracker-relevant bids sought 12 portable ventilators, six high-frequency ventilators, 30 defibrillators with CPR monitoring and transcutaneous pacing, and 10 syringe-driven PCA infusion pumps. The GeM PCA product specification confirms the syringe mechanism through the syringe size, syringe fitting, and infusion alarm requirements. Its equipment schedule describes a unit configuration and consumables, while the original GeM cover and HITES list independently establish the tender quantity of 10. DVT compression pumps, ECG machines and equipment transport systems were recorded under their own purchase labels. [ECG and defibrillator amendment](https://api.hllhites.com/data/HITES/tenders/_2132425427.pdf)
+
+[Defibrillator specification](https://mkp.gem.gov.in/catalog_data/catalog_support_document/buyer_documents/6488347/54/78/703/CatalogAttrs/SpecificationDocument/2023/1/21/defibrillator-with-cpr-monitoring-and-transcutaneou_2023-01-21-14-38-41_52f037f75c37e04a7cbfee90cc84c8c9.pdf)
+[High-frequency ventilator specification](https://mkp.gem.gov.in/catalog_data/catalog_support_document/buyer_documents/6488347/54/78/703/CatalogAttrs/SpecificationDocument/2023/1/23/13-high-frequency-ventilator_2023-01-23-18-26-26_7f598cc883bfcca7ad57d630960a0b2e.pdf)
+[PCA specification](https://mkp.gem.gov.in/catalog_data/catalog_support_document/buyer_documents/6488347/54/78/703/CatalogAttrs/SpecificationDocument/2023/1/23/14-pca-pump_2023-01-23-18-29-09_02ceeaac72f6d8445bd3882889b1bd3b.pdf)
+
+## Publisher attachment chronology
+
+| HITES file ID | Publisher label | Dated evidence and scope |
+|---:|---|---|
+| 4468 | [Tender List](https://api.hllhites.com/data/HITES/tenders/_1456904961.pdf) | Original programme tender list with 16 exact GeM references and matching quantities. |
+| 4469 | [Bid Document](https://api.hllhites.com/data/HITES/tenders/_36078429.zip) | Original bid bundle with all 16 GeM PDFs. |
+| 4552 | [Amendment 1](https://api.hllhites.com/data/HITES/tenders/_1148140025.pdf) | Amendment 1 dated 20 February 2023, listed bids extended to 6 March. |
+| 4630 | [Amendment 2](https://api.hllhites.com/data/HITES/tenders/_486282440.pdf) | Amendment 2 dated 13 March 2023, listed bids extended to 27 March. |
+| 4777 | [Amendment no 3](https://api.hllhites.com/data/HITES/tenders/_1546251543.pdf) | Document header reads Amendment No. 2 dated 31 March 2023. These later rows extend the cited bids to 18 April. |
+| 4867 | [Amendment no 4](https://api.hllhites.com/data/HITES/tenders/_1369885203.pdf) | Amendment 4 dated 26 April 2023, 11 cited bids revised to 4 or 10 May according to the individual row. |
+| 4906 | [Amendment](https://api.hllhites.com/data/HITES/tenders/_2128828933.zip) | Amendment 5 dated 1 May 2023. Four separate technical amendments name the exact video laryngoscope, defibrillator, high-frequency ventilator and fluid warming cabinet bids in their bodies. |
+| 4907 | [Response to pre bid](https://api.hllhites.com/data/HITES/tenders/_805321173.zip) | Five pre-bid response PDFs for video laryngoscope, defibrillator, ABG, high-frequency ventilator and fluid warming cabinet. Their publisher filenames map to the exact bid references. |
+| 4909 | [Response to pre bid](https://api.hllhites.com/data/HITES/tenders/_354387691.zip) | Contains the same five response PDFs byte-for-byte plus a thromboelastogram response. Its filename and text specify the equipment without an exact bid number. Retained under the archive group. |
+| 4910 | [amendment 6](https://api.hllhites.com/data/HITES/tenders/_259817478.pdf) | Amendment 6 dated 1 May 2023 cancels patient warming for an administrative reason and extends six cited bids to 19 May. |
+| 5088 | [Amendment No 7](https://api.hllhites.com/data/HITES/tenders/_6427852.pdf) | Amendment 7 dated 13 June 2023 revises defibrillator, ECG and ABG to 7 July. |
+| 5190 | [Amendment no 8](https://api.hllhites.com/data/HITES/tenders/_38779883.pdf) | Amendment 8 dated 4 July 2023 revises defibrillator, ECG and ABG to 20 July. |
+| 5191 | [Amendment no 8](https://api.hllhites.com/data/HITES/tenders/_2131366329.pdf) | Second listing of Amendment 8. The original bytes match file 5190. |
+| 5231 | [Amendment no 9](https://api.hllhites.com/data/HITES/tenders/_2132425427.pdf) | Amendment 9 dated 19 July 2023 revises defibrillator, ECG and ABG to 4 August at 15:00. The other 13 bids have their own outcomes. |
+
+The archive close date displayed by HITES is an archive-level listing value. The dated official amendments identify affected GeM bids row by row. The two copies of Amendment 8 contribute one chronology event per exact bid. The pre-bid replies describe technical representations and recommendations. The dated No. 5 documents provide the technical amendment text for the four exact bids they identify.
+
+## Recorded evidence
+
+The Jhajjar archive scan now records the publisher group and 16 historical bid observations. One HITES cancellation was established. The other 15 original and amended HITES submission clocks have elapsed. The scan produces zero new tender candidates, zero new Verified Active opportunities and no tender fact updates. For the existing historical archive UUID, the scan attaches the original ZIP and Tender List. Raw linked files and members are saved by SHA-256. Individual observations carry the exact member filename, member and archive hashes, the original page-level bid evidence, buyer terms, status history and technical associations.
+
+The completed live read reported 17 observations, 33 official file URLs plus publisher metadata, 9,545,039 response bytes for the document checkpoint, and 49 distinct byte digests across 64 retained source and member occurrences. The checkpoint is `documents:2:16:1061:8388ff30cc0c97c666d1dcc0ea90622ce6ac6775dc39294a5354ba7a657b6701`. The Desktop Scan Monitor export for run `698a0c75-c352-4a32-853a-ee3c34cf036d` includes the parent publication and all 16 lot records in `publication_evidence`.
+
+### Original member SHA-256
+
+| GeM bid | SHA-256 |
+|---|---|
+| `GEM/2023/B/3020052` | `f01f84c1a4f7123ba6562bfdbeee308ce19d2b1f5c5808b46233bd68d2242ee1` |
+| `GEM/2023/B/3027487` | `983def35ed555bd98d4e3ee424ab31d0602f260999a3baeee652b1217feb9de6` |
+| `GEM/2023/B/3027587` | `02fa5eaca2f28f6700405092f947883c8ce1f56b3e7189c4e368edcb96667daa` |
+| `GEM/2023/B/3027660` | `79b3e292528c7724fc4890a05aa7ff72cca93ae4e5d643d81cff88707cfe520a` |
+| `GEM/2023/B/3020212` | `cf738df1b231292e1b70020fdd1f1dbecabab21814ca4c7acee6b77c39edf724` |
+| `GEM/2023/B/3020284` | `bbc81ff881509b25d54652f3403923922d070eecbf9787367ac1867da8b17629` |
+| `GEM/2023/B/3020361` | `582f3fc56d12248c90076d3c1f5cdd4936e69be56ac9585ef15722336a490f32` |
+| `GEM/2023/B/3030728` | `8dcd3d6715db846db0fc56834fef95897973ba8d1fac5717549c3067d5b60458` |
+| `GEM/2023/B/3030820` | `a528c26f440250abd7c98cf7e2182b7b6a6a492ea5425df5b2d6b5de6b6c9eec` |
+| `GEM/2023/B/3030887` | `216e8d5f97e0da0af5635e9da3e9e61f5dc591582b7a637f1943db0b764a84ad` |
+| `GEM/2023/B/3030951` | `e711825ed0eeebd17c56f69c509d7e1f95dd99fb66d688bb9dd6bd802428563f` |
+| `GEM/2023/B/3031041` | `bfa3c0e04e21c8f33383045d68f1e6c72657b4be0fbcde7a1a859890da6701e2` |
+| `GEM/2023/B/3031158` | `c81d01370bfe0f741fe5748143c267d61c6d27f67dedbf847618dbe94dea1ddf` |
+| `GEM/2023/B/3032607` | `fe10bf80c046a4401ea779cf452d3d96d23e8897574ec1c574c1397114446de9` |
+| `GEM/2023/B/3032681` | `b3a0e516c49721899c62c60dcfc8b8c24941f63db4ea99b05ce55f879db7d9c8` |
+| `GEM/2023/B/3032773` | `527c875e67c7f829337056f228e05a2d0202ba94d546bd793268ae38def8203b` |

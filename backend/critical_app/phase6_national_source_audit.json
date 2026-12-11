@@ -1,0 +1,194 @@
+{
+  "esic": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "detail": "ESIC’s central Tenders register has issuer branches and bid PDFs. Its copyright policy requires permission for reproduction. Manually search CPPP by Employees State Insurance Corporation and branch, then check the bid and amendments.",
+    "checked_date": "2026-11-28"
+  },
+  "defence-eproc": {
+    "url": "https://defproc.gov.in/nicgep/app",
+    "classification": "manual_only",
+    "detail": "MoD publishes hospital goods, including a neonatal ventilator for 174 Military Hospital. Use Advanced Search or Archive with a keyword and complete the displayed CAPTCHA. The identified client could not validate robots. No military unit location was inferred.",
+    "checked_date": "2026-11-28"
+  },
+  "ireps": {
+    "url": "https://www.ireps.gov.in/",
+    "classification": "manual_only",
+    "detail": "Railways documents anonymous Search E-Tenders and public documents. Open IREPS and select organisation, department, item and date. Direct robots verification failed. Verification-code instructions found for purchase orders apply to that search only. Equipment-specific current results and archive scope unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "hll": {
+    "url": "https://www.lifecarehll.com/tender",
+    "classification": "automated_partial",
+    "detail": "Public current register with paginated titles, detail pages, amendments and document links. Quick reads page one. Deep reads pages one to four. Three regional packages link to original GeM bids for hospital equipment. Archives and current legal status need separate checks.",
+    "checked_date": "2026-11-28"
+  },
+  "hites": {
+    "url": "https://hllhites.com/tenders/tender",
+    "classification": "manual_only",
+    "detail": "The public site has current tenders, archived tenders, procurement divisions and a separate award list. Archived hospital-equipment procurement is visible in the indexed site. The direct client received a page shell without tender titles. Use the visible site and follow its procurement documents.",
+    "checked_date": "2026-11-28"
+  },
+  "icmr": {
+    "url": "https://www.icmr.gov.in/tenders",
+    "classification": "not_implemented",
+    "detail": "The identified client retrieved the listing with official bid and extension PDFs. Search by title or last date and check linked documents and CPPP. Current checked items included ICMR-NIV computing, laboratory and renovation procurements. No configured equipment and target destination combination was validated on this page.",
+    "checked_date": "2026-11-28"
+  },
+  "aiims-central": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "detail": "AIIMS New Delhi publishes a dated CPPP/GeM tender table, archive categories and corrigenda, including an NCI Jhajjar microscope extension. Its institutional policy requires prior approval for hyperlinks and reuse beyond downloading. Look up the issuing store and tender ID in CPPP or GeM.",
+    "checked_date": "2026-11-28"
+  },
+  "gmch-sector32": {
+    "url": "https://etenders.chd.nic.in/nicgep/app",
+    "classification": "permission_required",
+    "detail": "The college has public notices, an archive and historical supply orders, including an MRI-compatible multiparameter monitor. Its policy requires permission for reproduction. Use Chandigarh eTenders under Government Medical College and Hospital, then check the notice and corrigendum. Supply orders alone are historical.",
+    "checked_date": "2026-11-28"
+  },
+  "gmsh-sector16": {
+    "url": "https://chdpr.gov.in/advertisments/tenders",
+    "classification": "temporarily_unavailable",
+    "detail": "Chandigarh Public Relations carries Director Health and Family Welfare GMSH-16 notices, including oxygen and vacuum point work. Chandigarh eTenders also names the hospital. The institutional listing’s robots endpoint returned HTTP 500. Search Health Department and GMSH-16 manually. Target device acquisition remains unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "bfuhs": {
+    "url": "https://www.bfuhs.ac.in/tender/tender.asp",
+    "classification": "temporarily_unavailable",
+    "detail": "BFUHS’s historical list contains quotations and linked PDFs for Faridkot. The identified client could not connect to its robots endpoint. The current tender viewer linked by GGSMCH returned HTTP 404. Search the registered Punjab eProcurement BFUHS branch for original and revised schedules.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-patiala": {
+    "url": "https://tenders.gmcpatiala.edu.in/",
+    "classification": "not_implemented",
+    "detail": "Directly retrieved the dated tender table with linked files. It includes paediatric surgery instruments, amended notices and maintenance entries. Old rows display Active despite elapsed submission dates. No listed purchase of a configured device validated in this sample. Clinical specifications and amendments require review.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-amritsar": {
+    "url": "https://www.gmc.edu.in/notices",
+    "classification": "manual_only",
+    "detail": "The direct client retrieved a mixed News, Notices and Tenders page. The rendered register includes document identifiers, department filters and admissions. The official DMER tender list separately names Amritsar medical equipment. Inspect actual bid PDFs via the issuing department and Punjab eProcurement.",
+    "checked_date": "2026-11-28"
+  },
+  "ggsmch": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "temporarily_unavailable",
+    "detail": "The college’s Tender/Quotations menu links to BFUHS online tenders. The linked viewer returned HTTP 404. BFUHS publishes original bid documents for this hospital; Punjab eProcurement shows a BFUHS hospital-equipment notice and a date amendment on tender 2026_DMER_175084_1. Other publication channels remain possible.",
+    "checked_date": "2026-11-28"
+  },
+  "aims-mohali": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "manual_only",
+    "detail": "Punjab eProcurement lists the Dr B R Ambedkar Institute Mohali branch under Medical Education and Research with an anaesthesia equipment purchase, technical and financial documents, and a separate corrigendum section. Search AIMS Mohali in the organisation register. A separate institutional equipment listing remains unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "phsc": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "manual_only",
+    "detail": "Punjab Health System Corporation’s Medical Wing publishes dated tenders on Punjab eProcurement, including CCB electrical suction equipment and reference PHSC/Proc/CCB/2026/54. Use Health and Family Welfare → Punjab Health System Corporation → Medical Wing and check bid and corrigendum tabs. Independent exclusive coverage is unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "punjab-dmer": {
+    "url": "https://www.punjabmedicaleducation.org/tenders.html",
+    "classification": "not_implemented",
+    "detail": "The department listing links to an Amritsar medical-equipment procurement dated June 2013 and older electronic tendering notices. Recent Punjab eProcurement entries identify DMER and its subordinate institutions. Current equipment coverage from the legacy departmental list was not established.",
+    "checked_date": "2026-11-28"
+  },
+  "punjab-health": {
+    "url": "https://eproc.punjab.gov.in/nicgep/app",
+    "classification": "manual_only",
+    "detail": "The state confirms the department and PHSC. Punjab eProcurement records identify the department’s Medical Wing and State Health Agency branches. Direct robots verification for health.punjab.gov.in was inconclusive. Select the issuing branch and inspect original and amended schedules.",
+    "checked_date": "2026-11-28"
+  },
+  "nhm-punjab": {
+    "url": "https://nhm.punjab.gov.in/nhmwebsite/tender.php",
+    "classification": "not_implemented",
+    "detail": "Directly retrieved the NHM Active and Closed Tender sections with PDFs, date extensions, corrigenda and pre-bid proceedings. The sample concerns auditors, mobile connections, printers and services. Punjab eProcurement separately lists SHS/NHM/Pb/2024/03. No target-device purchase demonstrated in the inspected list.",
+    "checked_date": "2026-11-28"
+  },
+  "pgimer-satellites": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "detail": "PGIMER’s institutional list names Sangrur works. CPPP ePublishing lists a PGIMER purchase of CSSD equipment for the Sangrur satellite. The institutional hyperlink policy requires permission. Use the CPPP organisation and search Sangrur or the named satellite, then inspect the exact scope and consignee.",
+    "checked_date": "2026-11-28"
+  },
+  "esic-punjab-chandigarh": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "detail": "ESIC publishes a dated Ludhiana tender PDF naming the medical college and hospital, and its national register identifies issuing offices. Institutional reproduction requires permission. Search CPPP or GeM by ESIC and Ludhiana or Chandigarh. The reviewed Ludhiana bid was for maintenance.",
+    "checked_date": "2026-11-28"
+  },
+  "hbch-punjab": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "manual_only",
+    "detail": "Tata Memorial Centre hosts first-party notices and rebroadcasts CPPP IDs for Punjab units. HBCH Mullanpur’s purchase department lists CPP 2025_TMC_878513_1 for laundry equipment at Sangrur. Search HBCH, Mullanpur and Sangrur separately. Target-equipment purchase, exclusive publication and current coverage remain unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "tmc": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "temporarily_unavailable",
+    "detail": "Tata Memorial’s official tender-detail pages have tender IDs, dates and links. The inspected Mullanpur notice names both TMC and CPPP. The identified client could not connect to tmc.gov.in to verify robots. Use the Tata Memorial Centre organisation in CPPP and inspect the unit and location.",
+    "checked_date": "2026-11-28"
+  },
+  "skims": {
+    "url": "https://skims.ac.in/index.php?Itemid=59&id=51%3Achief-of-materials&option=com_content&view=category",
+    "classification": "not_implemented",
+    "detail": "Directly retrieved SKIMS Soura Materials Management Imports with 20 titled notices and 43 indicated pages. Includes a dated cancellation of a mid-end ventilator bid. Current equipment notices and cancellation PDFs require tender-specific matching. Other departments and archives lie outside this check.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-jammu": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "temporarily_unavailable",
+    "detail": "GMC Jammu’s purchase committee published e-Tender 05 of 2025 and directs bidders to JK eTenders. An identified request to the institutional robots endpoint failed to connect. Use GMC Jammu and Associated Hospitals in JK eTenders and review the official tender reference, BOQ and amendments.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-srinagar": {
+    "url": "https://www.gmcs.ac.in/TendersPage.aspx?catid=m9y%2FWpxt%2FlA%3D",
+    "classification": "temporarily_unavailable",
+    "detail": "The institutional tender page lists dated notices and linked documents. The identified client received HTTP 503 checking robots. JKMSCL separately published ophthalmology procurement for GMC Srinagar (NIT/JKMSCL/M&E/2026/707). Search both publication routes and check the original and amendments. A configured equipment purchase was not verified in the reviewed examples.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-kathua": {
+    "url": "https://gmckathua.in/tenders.php",
+    "classification": "manual_only",
+    "detail": "The dedicated college tender page returned three concession auction notices. The college homepage also publishes changes and cancellations. JKMSCL's archive labels a collection of GeM bids for GMC Kathua, including historical bronchoscope bid GEM/2021/B/1716352. The original lists JKMSCL as buyer and refers to the BOQ for the consignee. Search GeM by college and corporation, then inspect the originals and amendments. Current target equipment and exclusive coverage remain unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-rajouri": {
+    "url": "https://www.gmcrajouri.in/tenders.aspx",
+    "classification": "temporarily_unavailable",
+    "detail": "The college Tenders register lists hospital and college security services. Direct verification of robots timed out. Check the tender register and JK eTenders by issuing hospital. The sample did not verify any current configured equipment purchase.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-anantnag": {
+    "url": "https://www.gmcanantnag.net/",
+    "classification": "not_implemented",
+    "detail": "The directly retrieved college homepage has a Tenders tab. Its purchase section publishes dated PDFs including an orthopaedic e-NIT inviting bids through JK eTenders. Exact target equipment, pagination and reliable tender-to-attachment matching on the mixed notification page remain unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-baramulla": {
+    "url": "https://www.gmcbaramulla.ac.in/notifications",
+    "classification": "manual_only",
+    "detail": "The current notifications page exposes a Tenders filter alongside recruitment and academic notices. The legacy college site hosts official PDFs including a blood gas analyser purchase, and notices direct readers to JK eTenders. Use both the filter and the state register. Relevant current device rows unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "gmc-doda": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "manual_only",
+    "detail": "The current official college website lists notifications. The reviewed homepage does not identify a dedicated tender register. JK eTenders names the teaching hospital on a medical gas pipeline purchase and other works. Search the hospital and principal separately. These projects do not establish an equipment opportunity.",
+    "checked_date": "2026-11-28"
+  },
+  "nhm-jk": {
+    "url": "https://jknhm.com/tender.php",
+    "classification": "not_implemented",
+    "detail": "The identified client retrieved NHM’s tender list with directly linked PDFs, cancellations and date extensions. Examples include an auditor and hired vehicles. Procurement disclosures also separate Jammu Division. Device-level discovery and comprehensive archive coverage remain unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "jk-district-hospitals": {
+    "url": "https://jktenders.gov.in/nicgep/app",
+    "classification": "manual_only",
+    "detail": "JK eTenders publishes the branch Health and Medical Education → Director Health Services Kashmir → District Hospital Kulgam. One notice covers dialysis, ophthalmology and dental items. Another lists parking for Sub District Hospital Magam. Use hospital and district names individually. Full district or target-device coverage is unverified.",
+    "checked_date": "2026-11-28"
+  }
+}

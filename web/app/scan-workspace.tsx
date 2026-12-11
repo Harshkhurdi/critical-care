@@ -1,0 +1,733 @@
+import { Activity, ArrowUpRight, Copy, Download, Layers3, Pause, Play, Radar, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Badge, Empty, Panel, TextLink, count, labelOf, safeSource, statusTone, type Source } from "./dashboard-ui";
+
+type ChangedReference = { key: string; reference: string };
+type PageDrift = {
+  previous_scan_id: string; previous_count: number; current_count: number;
+  added: ChangedReference[]; absent: ChangedReference[]; changed: ChangedReference[]; reordered: ChangedReference[];
+  check_previous_boundary: boolean; check_next_boundary: boolean;
+};
+type ScanPage = {
+  number: number; key: string; url: string; status: string; attempts: number;
+  candidates: number; completed_at: string | null; error_code: string | null; detail: string | null;
+  http_status: number | null; retry_at: string | null; can_retry: boolean;
+  drift?: PageDrift | null;
+  reported_results?: number | null;
+  scope_limit?: string | null;
+};
+
+type ScanSource = {
+  key: string; name: string; url: string | null; status: string; detail: string | null;
+  pages_total: number; pages_completed: number; pages_remaining: number; next_page: number | null;
+  candidates: number; can_resume: boolean; can_retry: boolean; error_code: string | null; retry_at: string | null;
+  pages?: ScanPage[]; retryable_pages?: number; last_checkpoint?: number | null;
+  can_reconcile?: boolean; reconciliation_pages?: { key: string; number: number; url: string }[];
+  can_rescan?: boolean; rescan_pages?: number;
+  moved_references?: (ChangedReference & { from_page: number; to_page: number })[];
+};
+
+type ScanEvent = {
+  at: string; source_key: string | null; kind: string; detail: string; page_number?: number | null;
+};
+
+type Scan = {
+  id: string; mode: string; status: string; started_at: string; finished_at: string | null;
+  pages_total: number; pages_completed: number; pages_remaining: number; sources: ScanSource[];
+  events: ScanEvent[]; can_pause: boolean; can_resume: boolean; can_cancel: boolean; can_retry: boolean;
+  retryable_pages?: number;
+};
+
+type ScanAction = "pause" | "resume" | "cancel" | "retry_failed" | "resume_source" | "retry_source" | "reconcile_source" | "rescan_source";
+type ModeKey = "quick" | "deep" | "comprehensive" | "verify";
+type Mode = { key: ModeKey; available: boolean; detail: string };
+type ScanResponse = { scan: Scan | null; modes?: Mode[] };
+type HistoryEntry = Pick<Scan, "id" | "mode" | "status" | "started_at" | "finished_at" | "pages_total" | "pages_completed">;
+type ScanReport = {
+  scan: Scan;
+  metrics: {
+    unique_candidate_ids: number; observations: number; downloaded_bytes: number;
+    planned_sources: number; unavailable_sources: number;
+  };
+};
+
+const timestamp = new Intl.DateTimeFormat("en-IN", {
+  dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Kolkata",
+});
+const activeScanStatuses = ["queued", "running", "paused", "retrying", "pausing", "cancelling"];
+const defaultModes: Mode[] = [
+  { key: "quick", available: true, detail: "Checks the supported official listings." },
+  { key: "deep", available: false, detail: "A supported deep scan plan is unavailable." },
+  { key: "comprehensive", available: false, detail: "A supported comprehensive scan plan is unavailable." },
+  { key: "verify", available: false, detail: "A supported verification plan is unavailable." },
+];
+
+export function scanMode(mode: string) {
+  if (mode === "quick") return "Quick Scan";
+  if (mode === "deep") return "Standard Deep Scan";
+  if (mode === "comprehensive") return "Comprehensive Deep Scan";
+  if (mode === "verify" || mode === "verify_existing") return "Verify Existing";
+  if (mode === "reconcile") return "Targeted reconciliation";
+  return labelOf(mode);
+}
+
+function dateTime(value?: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : `${timestamp.format(date)} IST`;
+}
+
+function duration(start: string, end?: string | null) {
+  if (!end) return "—";
+  const seconds = Math.floor((Date.parse(end) - Date.parse(start)) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return [hours ? `${hours}h` : "", minutes || hours ? `${minutes}m` : "", `${seconds % 60}s`].filter(Boolean).join(" ");
+}
+
+function ScanStatus({ status }: { status: string }) {
+  const tone = ["blocked_captcha", "partial", "deferred", "paused", "retrying"].includes(status) ? "warn" : statusTone[status];
+  return <Badge tone={tone}>{status === "blocked_captcha" ? "CAPTCHA required" : labelOf(status)}</Badge>;
+}
+
+async function scanRequest<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
+  const response = await fetch(`/backend/scans${path}`, {
+    cache: "no-store", signal,
+    ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    if (response.status < 500 && typeof result?.detail === "string") throw new Error(result.detail);
+    throw new Error(`The scan API returned HTTP ${response.status}.`);
+  }
+  return (await response.json()) as T;
+}
+
+export function useScanWorkspace(live: boolean) {
+  const [scan, setScan] = useState<Scan | null | undefined>(undefined);
+  const [modes, setModes] = useState(defaultModes);
+  const [observedAt, setObservedAt] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const reading = useRef<AbortController | null>(null);
+  const writing = useRef(false);
+
+  const update = useCallback((snapshot: ScanResponse) => {
+    setScan(snapshot.scan);
+    if (snapshot.modes) setModes(snapshot.modes);
+    setObservedAt(new Date().toISOString());
+    setLoadError(null);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (writing.current || reading.current) return;
+    const controller = new AbortController();
+    reading.current = controller;
+    const timeout = window.setTimeout(() => controller.abort("timeout"), 7500);
+    try {
+      const snapshot = await scanRequest<ScanResponse>("/latest", controller.signal);
+      if (reading.current === controller) update(snapshot);
+    } catch (error) {
+      if (reading.current === controller) {
+        setLoadError(error instanceof Error ? error.message : "The local scan service did not respond.");
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (reading.current === controller) reading.current = null;
+    }
+  }, [update]);
+
+  useEffect(() => {
+    void refresh();
+    const pollWhenVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    const interval = window.setInterval(pollWhenVisible, live ? 2500 : 15_000);
+    document.addEventListener("visibilitychange", pollWhenVisible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", pollWhenVisible);
+      reading.current?.abort();
+      reading.current = null;
+    };
+  }, [refresh, live]);
+
+  async function submit(path: string, body: object) {
+    if (writing.current || loadError) return false;
+    writing.current = true;
+    reading.current?.abort();
+    reading.current = null;
+    setBusy(true);
+    setActionError(null);
+    try {
+      update(await scanRequest<ScanResponse>(path, AbortSignal.timeout(10_000), body));
+      return true;
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "The scan action could not be confirmed.");
+      return false;
+    } finally {
+      writing.current = false;
+      setBusy(false);
+      void refresh();
+    }
+  }
+
+  return {
+    scan, modes, observedAt, loadError, actionError, busy, refresh,
+    start: (mode: ModeKey, region?: string) => submit("", { mode, ...(region ? { regions: [region] } : {}) }),
+    act: (action: ScanAction, sourceKey?: string) => scan
+      ? submit(`/${encodeURIComponent(scan.id)}/actions`, { action, ...(sourceKey ? { source_key: sourceKey } : {}) })
+      : Promise.resolve(false),
+  };
+}
+
+type Workspace = ReturnType<typeof useScanWorkspace>;
+
+function ScanMessages({ workspace }: { workspace: Workspace }) {
+  if (!workspace.loadError && !workspace.actionError) return null;
+  return (
+    <div className="readiness-alert scan-alert" role="status">
+      <span className="alert-icon"><TriangleAlert size={19} aria-hidden /></span>
+      <div>
+        {workspace.loadError ? <><strong>Scan data could not be refreshed</strong>
+          <p>{workspace.loadError}{workspace.scan ? " Showing the latest snapshot received." : ""}</p></> : null}
+        {workspace.actionError ? <><strong>Scan action could not be confirmed</strong><p>{workspace.actionError}</p></> : null}
+      </div>
+    </div>
+  );
+}
+
+function exportReport(report: ScanReport) {
+  const scope = "This report covers the listing pages queued for this run. Registry sources and tenders beyond the queued scope may remain unobserved.";
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...report, scope }, null, 2)], { type: "application/json" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `criticalcare-scan-${report.scan.id}.json`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function ScanSummary({ scan, observedAt }: { scan: Scan; observedAt: string | null }) {
+  const planned = scan.sources.filter((source) => source.pages_total > 0);
+  const completed = planned.filter((source) => source.status === "completed").length;
+  const incomplete = planned.length - completed;
+  const blocked = planned.filter((source) => source.status === "blocked_captcha").length;
+  const cooldown = planned.filter((source) => source.status === "rate_limited").length;
+  const candidates = scan.sources.reduce((total, source) => total + source.candidates, 0);
+  const pageRows = planned.every((source) => source.pages) ? planned.flatMap((source) => source.pages ?? []) : null;
+
+  return (
+    <div className="scan-summary">
+      <div className="scan-summary-top">
+        <div><strong>{scanMode(scan.mode)}</strong><p>Started {dateTime(scan.started_at)}</p></div>
+        <div><span>{scan.finished_at ? "Duration" : "Elapsed at last update"}</span><strong>{duration(scan.started_at, scan.finished_at ?? observedAt)}</strong></div>
+      </div>
+      <div className="scan-progress">
+        <div><strong>{count(scan.pages_completed)} / {count(scan.pages_total)} planned pages completed</strong><span>{count(scan.pages_remaining)} remaining</span></div>
+        {scan.pages_total > 0 ? <progress aria-label="Planned listing pages completed" value={scan.pages_completed} max={scan.pages_total} /> : null}
+        <p>Progress covers queued listing pages. Check the source registry for access and coverage limits.</p>
+      </div>
+      <dl className="scan-facts scan-summary-facts">
+        <div><dt>Sources completed</dt><dd>{count(completed)}</dd></div>
+        <div><dt>Sources incomplete</dt><dd>{count(incomplete)}</dd></div>
+        <div><dt>Sources outside this plan</dt><dd>{count(scan.sources.length - planned.length)}</dd></div>
+        <div><dt>CAPTCHA-blocked sources</dt><dd>{count(blocked)}</dd></div>
+        <div><dt>Rate-limited sources</dt><dd>{count(cooldown)}</dd></div>
+        <div><dt>Candidate observations</dt><dd>{count(candidates)}</dd></div>
+        {pageRows ? ["pending", "running", "paused", "failed", "deferred"].map((status) => (
+          <div key={status}><dt>{labelOf(status)} page jobs</dt><dd>{count(pageRows.filter((page) => page.status === status).length)}</dd></div>
+        )) : null}
+        {scan.retryable_pages != null ? <div><dt>Retry-eligible pages</dt><dd>{count(scan.retryable_pages)}</dd></div> : null}
+      </dl>
+    </div>
+  );
+}
+
+function RetryPreview({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const eligible = workspace.scan?.sources.filter((source) => source.can_retry) ?? [];
+  const blocked = workspace.busy || Boolean(workspace.loadError) || !workspace.scan?.can_retry || !eligible.length;
+  return (
+    <dialog ref={dialog} className="tender-dialog scan-dialog" onCancel={onClose} aria-labelledby="scan-retry-title">
+      <h2 id="scan-retry-title">Retry eligible incomplete sources</h2>
+      <p>Only eligible failed pages are queued. Completed checkpoints are kept.</p>
+      {eligible.length ? <ul className="checks">
+        {eligible.map((source) => <li key={source.key}>
+          <div><strong>{source.name}</strong><p>{source.detail}</p></div>
+          <span>{source.retryable_pages != null ? `${count(source.retryable_pages)} eligible` : "Eligible"}</span>
+        </li>)}
+      </ul> : <p>No pages are currently eligible for retry.</p>}
+      {workspace.actionError ? <p role="alert">{workspace.actionError}</p> : null}
+      {workspace.loadError ? <p role="status">Retry eligibility could not be refreshed.</p> : null}
+      <div className="scan-actions">
+        <button type="button" className="button" onClick={onClose}>Close</button>
+        <button type="button" className="button scan-primary" disabled={blocked} onClick={async () => {
+          if (await workspace.act("retry_failed")) onClose();
+        }}>Retry eligible pages</button>
+      </div>
+    </dialog>
+  );
+}
+
+function RetrySources({ workspace, label }: { workspace: Workspace; label: string }) {
+  const [preview, setPreview] = useState(false);
+  return (
+    <>
+      <button type="button" className="button" disabled={workspace.busy || Boolean(workspace.loadError) || !workspace.scan?.can_retry} onClick={() => setPreview(true)}>
+        <RefreshCw size={15} aria-hidden />{label}
+      </button>
+      {preview ? <RetryPreview workspace={workspace} onClose={() => setPreview(false)} /> : null}
+    </>
+  );
+}
+
+function Time({ value }: { value: string }) {
+  return <time dateTime={value}>{dateTime(value)}</time>;
+}
+
+export function ScanTimeline({ scan }: { scan: Workspace["scan"] }) {
+  const sources = new Map(scan?.sources.map((source) => [source.key, source.name]));
+  return (
+    <Panel title="Scan activity" subtitle="Events recorded by the local scanner for its latest run.">
+      {scan?.events.length ? <ol className="scan-timeline">
+        {[...scan.events].sort((left, right) => Date.parse(right.at) - Date.parse(left.at)).map((event, index) => (
+          <li key={`${event.at}:${event.source_key}:${event.page_number}:${event.kind}:${index}`}>
+            <span className="row-icon"><Activity size={15} aria-hidden /></span>
+            <div>
+              <strong>{labelOf(event.kind)}</strong>
+              <p>{event.source_key ? sources.get(event.source_key) ?? event.source_key : "Scan"}{event.page_number != null ? ` · Page ${event.page_number}` : ""}</p>
+              {event.detail ? <p>{event.detail}</p> : null}
+            </div>
+            <Time value={event.at} />
+          </li>
+        ))}
+      </ol> : <Empty icon={Activity} title="No scan events available">The timeline populates as the local scanner records events.</Empty>}
+    </Panel>
+  );
+}
+
+function ScanOperations({ scan }: { scan: Scan }) {
+  const operations = scan.sources.flatMap((source) =>
+    source.pages?.filter((page) => page.status === "running").map((page) => ({ source, page })) ?? [],
+  );
+  const activeSources = scan.sources.filter((source) => source.status === "running");
+  if (!operations.length && !activeSources.length) return null;
+  return (
+    <Panel title="Current operations">
+      <ul className="checks">
+        {operations.length ? operations.map(({ source, page }) => (
+          <li key={`${source.key}:${page.key}`}><div><strong>{source.name}</strong><p>Retrieving listing page {page.number}</p></div></li>
+        )) : activeSources.map((source) => (
+          <li key={source.key}><div><strong>{source.name}</strong><p>{source.detail}</p></div></li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+function DownloadScanReport({ scanId }: { scanId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function download() {
+    setBusy(true);
+    setError("");
+    try {
+      exportReport(await scanRequest<ScanReport>(`/${encodeURIComponent(scanId)}/report`, AbortSignal.timeout(10_000)));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The report could not be downloaded.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button className="button" type="button" disabled={busy} onClick={() => void download()}>
+        <Download size={15} aria-hidden />{busy ? "Preparing report…" : "Export Scan Report"}
+      </button>
+      {error ? <small role="alert">{error}</small> : null}
+    </>
+  );
+}
+
+function ScanReportDialog({ scanId, onClose }: { scanId: string; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [report, setReport] = useState<ScanReport | null>(null);
+  const [error, setError] = useState("");
+  const [resuming, setResuming] = useState(false);
+  useEffect(() => {
+    ref.current?.showModal();
+    const controller = new AbortController();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort("timeout"), 7500);
+    scanRequest<ScanReport>(`/${encodeURIComponent(scanId)}/report`, controller.signal).then(
+      (result) => { if (active) setReport(result); },
+      (failure: Error) => { if (active) setError(failure.message || "The scan report could not be loaded."); },
+    ).finally(() => window.clearTimeout(timeout));
+    return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [scanId]);
+
+  async function resumeSource(source: string) {
+    setResuming(true);
+    setError("");
+    try {
+      await scanRequest<ScanResponse>(`/${encodeURIComponent(scanId)}/actions`, AbortSignal.timeout(10_000),
+        { action: "resume_source", source_key: source });
+      onClose();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The unfinished pages could not be queued.");
+    } finally {
+      setResuming(false);
+    }
+  }
+
+  return (
+    <dialog className="tender-dialog scan-dialog scan-history-dialog" ref={ref} onCancel={onClose} aria-labelledby="scan-report-title">
+      <header><h2 id="scan-report-title">Scan report</h2><button className="icon-button" type="button" aria-label="Close scan report" onClick={onClose}><X size={18} aria-hidden /></button></header>
+      {report ? <>
+        <ScanSummary scan={report.scan} observedAt={null} />
+        {error ? <p role="alert">{error}</p> : null}
+        <dl className="scan-facts scan-report-facts">
+          <div><dt>Unique candidate IDs</dt><dd>{count(report.metrics.unique_candidate_ids)}</dd></div>
+          <div><dt>Persisted observations</dt><dd>{count(report.metrics.observations)}</dd></div>
+          <div><dt>Downloaded listing bytes</dt><dd>{count(report.metrics.downloaded_bytes)}</dd></div>
+          <div><dt>Sources with planned work</dt><dd>{count(report.metrics.planned_sources)}</dd></div>
+          <div><dt>Unavailable sources</dt><dd>{count(report.metrics.unavailable_sources)}</dd></div>
+        </dl>
+        <details className="scan-report-sources">
+          <summary>Source results ({count(report.scan.sources.length)})</summary>
+          <ul className="checks">
+            {report.scan.sources.map((source) => <li key={source.key}>
+              <div><strong>{source.name}</strong><p>{source.pages_total ? `${count(source.pages_completed)} / ${count(source.pages_total)} pages completed` : "Outside this scan plan"}{source.detail ? ` · ${source.detail}` : ""}</p></div>
+              <ScanStatus status={source.status} />
+              {source.can_resume && ["partial", "failed"].includes(report.scan.status) ? <button className="button" type="button"
+                disabled={resuming} onClick={() => void resumeSource(source.key)}>Resume unfinished pages<span className="visually-hidden"> for {source.name}</span></button> : null}
+            </li>)}
+          </ul>
+        </details>
+        <div className="scan-actions">
+          <button className="button" type="button" onClick={() => exportReport(report)}><Download size={15} aria-hidden />Export Scan Report</button>
+        </div>
+      </> : <p role="status">{error || "Loading saved scan report…"}</p>}
+    </dialog>
+  );
+}
+
+function ScanHistory({ latestScanId, latestStatus }: { latestScanId?: string; latestStatus?: string }) {
+  const [open, setOpen] = useState(false);
+  const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
+  const [error, setError] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort("timeout"), 7500);
+    scanRequest<{ scans: HistoryEntry[] }>("/history?limit=25", controller.signal).then(
+      (result) => { if (active) { setEntries(result.scans); setError(""); } },
+      (failure: Error) => { if (active) setError(failure.message || "Scan history could not be loaded."); },
+    ).finally(() => window.clearTimeout(timeout));
+    return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
+  }, [open, latestScanId, latestStatus]);
+
+  return (
+    <Panel title="Scan history" action={
+      <button className="button" type="button" aria-expanded={open} aria-controls="scan-history-results" onClick={() => setOpen(!open)}>
+        {open ? "Hide Scan History" : "View Scan History"}
+      </button>
+    }>
+      <div id="scan-history-results" hidden={!open}>
+        {error ? <p className="scan-history-message" role="alert">{error}</p> : null}
+        {entries?.length ? <ul className="checks scan-history-list">
+          {entries.map((entry) => <li key={entry.id}>
+            <div><strong>{scanMode(entry.mode)}</strong><p>{dateTime(entry.started_at)} · {count(entry.pages_completed)} / {count(entry.pages_total)} pages completed</p></div>
+            <ScanStatus status={entry.status} />
+            <button className="button" type="button" onClick={() => setSelectedId(entry.id)}>View report<span className="visually-hidden"> from {dateTime(entry.started_at)}</span></button>
+          </li>)}
+        </ul> : !error ? <p className="scan-history-message" role="status">{entries ? "No scans have been saved." : "Loading recent scans…"}</p> : null}
+      </div>
+      {selectedId ? <ScanReportDialog key={selectedId} scanId={selectedId} onClose={() => setSelectedId(null)} /> : null}
+    </Panel>
+  );
+}
+
+function PageCheckpoints({ pages }: { pages: ScanPage[] }) {
+  if (!pages.length) return null;
+  return (
+    <details className="scan-checkpoints">
+      <summary>Listing page checkpoints ({count(pages.length)})</summary>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Listing page checkpoints">
+        <table>
+          <thead><tr>{["Page", "Status", "Attempts", "Candidates", "Completed", "Error", "Next retry"].map((field) => <th key={field} scope="col">{field}</th>)}</tr></thead>
+          <tbody>{pages.map((page) => (
+            <tr key={page.key}>
+              <td>{page.key.startsWith("deep:") ? `${page.key.split(":")[1]} · Page ${page.key.split(":").at(-1)}` : page.number}
+                {page.reported_results != null ? <p>{count(page.reported_results)} results reported</p> : null}
+                {page.scope_limit ? <p>{page.scope_limit}</p> : null}</td>
+              <td><ScanStatus status={page.status} /></td><td>{count(page.attempts)}</td>
+              <td>{count(page.candidates)}</td><td>{dateTime(page.completed_at)}</td>
+              <td className="scan-page-error">{[page.error_code, page.http_status ? `HTTP ${page.http_status}` : null, page.detail].filter(Boolean).join(" · ") || "—"}</td>
+              <td>{dateTime(page.retry_at)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      {pages.map((page) => page.drift ? (
+        <details key={page.key} className="scan-page-drift">
+          <summary>Listing changes on page {page.number}</summary>
+          <div className="scan-body">
+            <p>References on the page changed from {count(page.drift.previous_count)} to {count(page.drift.current_count)}.</p>
+            {([
+              ["Added", page.drift.added], ["Missing from this page", page.drift.absent],
+              ["Details changed", page.drift.changed], ["Position changed", page.drift.reordered],
+            ] as const).filter(([, entries]) => entries.length).map(([label, entries]) => (
+              <p key={label}><strong>{label}</strong> · {entries.map((entry) => entry.reference).join(", ")}</p>
+            ))}
+            {page.drift.check_previous_boundary || page.drift.check_next_boundary ? <p>Look for moved references on neighboring pages in the reconciliation preview.</p> : null}
+          </div>
+        </details>
+      ) : null)}
+    </details>
+  );
+}
+
+function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSource; registry?: Source; workspace: Workspace }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const [reconcileScanId, setReconcileScanId] = useState<string | null>(null);
+  const name = source?.name ?? registry?.name;
+  const url = safeSource(source?.url ?? registry?.url ?? null);
+  const planned = Boolean(source && source.pages_total > 0);
+  const status = planned ? source?.status : registry?.status ?? source?.status;
+  if (!name || !status) return null;
+  const canAct = !workspace.busy && !workspace.loadError;
+  const previewOpen = Boolean(reconcileScanId && reconcileScanId === workspace.scan?.id);
+  const lastSuccess = source?.pages?.flatMap((page) => page.completed_at ? [page.completed_at] : [])
+    .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
+
+  async function copyDiagnostic() {
+    const scan = workspace.scan;
+    if (!scan || !source) return;
+    const portal = url ? new URL(url) : null;
+    const report = {
+      scan_id: scan.id,
+      started_at: scan.started_at,
+      source: source.name,
+      official_portal: portal ? `${portal.origin}${portal.pathname}` : null,
+      status: source.status,
+      error_code: source.error_code,
+      detail: source.detail,
+      pages_completed: source.pages_completed,
+      pages_remaining: source.pages_remaining,
+      next_unfinished_page: source.next_page,
+      last_checkpoint: source.last_checkpoint,
+      retry_at: source.retry_at,
+      last_success: lastSuccess,
+      failed_pages: source.pages?.filter((page) => page.error_code).map((page) => ({
+        number: page.number, status: page.status, error_code: page.error_code, detail: page.detail,
+        attempts: page.attempts, http_status: page.http_status, retry_at: page.retry_at,
+      })),
+      latest_event_at: scan.events.find((event) => event.source_key === source.key)?.at,
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+      setCopyStatus("Diagnostic report copied.");
+    } catch {
+      setCopyStatus("Clipboard access was unavailable.");
+    }
+  }
+
+  return (
+    <li className="scan-source-row">
+      <details>
+        <summary>
+          <span className="scan-source-name"><strong>{name}</strong>
+            <small>{source && planned ? `${count(source.pages_completed)} / ${count(source.pages_total)} pages completed · ${count(source.pages_remaining)} pages remaining` : "Outside the latest scan plan"}</small>
+          </span>
+          <ScanStatus status={status} />
+        </summary>
+        <div className="scan-source-content">
+          {registry?.region ? <p>{registry.region}</p> : null}
+          <p>{planned ? source?.detail : registry?.detail ?? source?.detail}</p>
+          {source && planned ? <>
+            <dl className="scan-facts">
+              <div><dt>Next unfinished page</dt><dd>{count(source.next_page)}</dd></div>
+              <div><dt>Last completed checkpoint</dt><dd>{count(source.last_checkpoint)}</dd></div>
+              <div><dt>Candidate observations</dt><dd>{count(source.candidates)}</dd></div>
+              <div><dt>Last scan started</dt><dd>{dateTime(workspace.scan?.started_at)}</dd></div>
+              <div><dt>Last success in this run</dt><dd>{dateTime(lastSuccess)}</dd></div>
+              {source.error_code ? <div><dt>Error code</dt><dd>{source.error_code}</dd></div> : null}
+              {source.retry_at ? <div><dt>Next retry time</dt><dd>{dateTime(source.retry_at)}</dd></div> : null}
+            </dl>
+            {source.pages ? <PageCheckpoints pages={source.pages} /> : null}
+            {source.moved_references?.length ? <details className="scan-checkpoints">
+              <summary>References found on another page ({count(source.moved_references.length)})</summary>
+              <ul className="checks">
+                {source.moved_references.map((entry) => <li key={entry.key}>
+                  <div><strong>{entry.reference}</strong><p>Page {entry.from_page} → Page {entry.to_page}</p></div>
+                </li>)}
+              </ul>
+            </details> : null}
+            {status === "blocked_captcha" ? <p>Open the portal to handle human verification directly. Continuation in the same browser session is unavailable.</p> : null}
+          </> : null}
+          <div className="scan-actions">
+            {source?.can_resume ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("resume_source", source.key)}>Resume Remaining Pages</button> : null}
+            {source?.can_retry ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("retry_source", source.key)}>Retry Failed Pages</button> : null}
+            {source?.can_rescan ? <button className="button" type="button" disabled={!canAct} onClick={async () => {
+              if (!window.confirm(`Run a new scan of ${count(source.rescan_pages)} supported pages for ${source.name}? Prior checkpoints are kept.`)) return;
+              if (await workspace.act("rescan_source", source.key)) window.location.hash = "scan-monitor";
+            }}>Rescan Supported Pages</button> : null}
+            {source?.can_reconcile && source.reconciliation_pages?.length && !previewOpen ? <button className="button" type="button" disabled={!canAct} onClick={() => setReconcileScanId(workspace.scan?.id ?? null)}>Reconcile Changed Results</button> : null}
+            {planned ? <button className="button" type="button" onClick={() => void copyDiagnostic()}><Copy size={15} aria-hidden />Copy Diagnostic Report</button> : null}
+            {url ? <a className="button" href={url} target="_blank" rel="noreferrer">Open Official Portal<ArrowUpRight size={15} aria-hidden /></a> : null}
+            {status === "blocked_captcha" ? <TextLink to="assistance">Review CAPTCHA Tasks</TextLink> : null}
+            <small role="status">{copyStatus}</small>
+          </div>
+          {previewOpen && source?.can_reconcile && source.reconciliation_pages?.length ? <div className="scan-confirm">
+            <p>Start a bounded check of the listing pages below. The original scan and its checkpoints stay in history.</p>
+            <ul>
+              {source.reconciliation_pages.map((page) => {
+                const href = safeSource(page.url);
+                return <li key={page.key}>{href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">Page {page.number}<ArrowUpRight size={13} aria-hidden /></a> : `Page ${page.number}`}</li>;
+              })}
+            </ul>
+            <div className="scan-actions">
+              <button type="button" className="button" onClick={() => setReconcileScanId(null)}>Close preview</button>
+              <button type="button" className="button scan-primary" disabled={!canAct} onClick={async () => {
+                if (await workspace.act("reconcile_source", source.key)) {
+                  setReconcileScanId(null);
+                  window.location.hash = "scan-monitor";
+                }
+              }}>Start targeted reconciliation</button>
+            </div>
+          </div> : null}
+        </div>
+      </details>
+    </li>
+  );
+}
+
+function ScanSources({ workspace, registry = [] }: { workspace: Workspace; registry?: Source[] }) {
+  const planned = workspace.scan?.sources ?? [];
+  const sourceRegistry = new Map(registry.map((source) => [source.key, source]));
+  const scanned = new Set(planned.map((source) => source.key));
+  return (
+    <ul className="scan-source-list">
+      {planned.map((source) => <SourceRecoveryRow key={source.key} source={source} registry={sourceRegistry.get(source.key)} workspace={workspace} />)}
+      {registry.filter((source) => !scanned.has(source.key)).map((source) => <SourceRecoveryRow key={source.key} registry={source} workspace={workspace} />)}
+    </ul>
+  );
+}
+
+export function SourceRecovery({ workspace, sources, observedSources }: {
+  workspace: Workspace; sources: Source[]; observedSources: number | null;
+}) {
+  return (
+    <>
+      <ScanMessages workspace={workspace} />
+      <Panel title="Source Health & Recovery" subtitle="Resume unfinished listing pages or retry eligible failures in the latest run.">
+        <div className="scan-body">
+          <div className="scan-actions">
+            <RetrySources workspace={workspace} label="Retry All Eligible Incomplete Sources" />
+            <TextLink to="scan-monitor">Scan Monitor</TextLink>
+            <TextLink to="assistance">Review CAPTCHA Tasks</TextLink>
+          </div>
+          {workspace.scan && !workspace.scan.can_retry ? <p>No failed pages are eligible to retry now. Source details show any cooldown or CAPTCHA requirement.</p> : null}
+          <p>Recovery controls reflect the checkpoints and portal access recorded for each source in the latest run.</p>
+        </div>
+      </Panel>
+      <Panel title="Official source registry" subtitle={sources.length ? `${sources.length} cataloged${observedSources == null ? "" : ` · ${count(observedSources)} observed`}` : "Registered sources and their latest reported access."}>
+        {sources.length || workspace.scan?.sources.length ? <ScanSources workspace={workspace} registry={sources} /> :
+          <Empty icon={Layers3} title="Source registry unavailable">Registry entries appear when the local backend returns them.</Empty>}
+      </Panel>
+      <ScanHistory latestScanId={workspace.scan?.id} latestStatus={workspace.scan?.status} />
+    </>
+  );
+}
+
+export function ScanMonitor({ workspace, sources }: { workspace: Workspace; sources: Source[] }) {
+  const { scan } = workspace;
+  const disabled = workspace.busy || Boolean(workspace.loadError);
+  const inProgress = Boolean(scan && activeScanStatuses.includes(scan.status));
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [region, setRegion] = useState("");
+
+  function start(mode: ModeKey) {
+    setConfirmCancel(false);
+    void workspace.start(mode, mode === "comprehensive" ? region : undefined);
+  }
+
+  return (
+    <>
+      <ScanMessages workspace={workspace} />
+      <Panel title="Scan controls">
+        <div className="scan-body">
+          <ul className="scan-mode-grid">
+            {workspace.modes.map((mode) => (
+              <li key={mode.key}>
+                <button type="button" className={mode.key === "quick" ? "button scan-primary" : "button"}
+                  disabled={disabled || scan === undefined || inProgress || !mode.available}
+                  aria-describedby={`scan-mode-${mode.key}`} onClick={() => start(mode.key)}>
+                  {mode.key === "quick" ? <Play size={15} aria-hidden /> : null}
+                  {mode.key === "verify" ? scanMode(mode.key) : `Start ${scanMode(mode.key)}`}
+                </button>
+                <p id={`scan-mode-${mode.key}`}>{mode.detail}</p>
+                {mode.key === "comprehensive" ? <label>Comprehensive scan region
+                  <select value={region} onChange={(event) => setRegion(event.target.value)} disabled={disabled || inProgress}>
+                    <option value="">All configured sources</option><option value="himachal-pradesh">Himachal Pradesh</option>
+                    <option value="haryana">Haryana</option><option value="uttarakhand">Uttarakhand</option>
+                    <option value="punjab">Punjab</option><option value="chandigarh">Chandigarh</option>
+                    <option value="jammu-and-kashmir">Jammu and Kashmir</option>
+                  </select>
+                </label> : null}
+              </li>
+            ))}
+          </ul>
+          {inProgress ? <p>Finish or cancel the current scan before starting another.</p> : null}
+        </div>
+      </Panel>
+
+      <Panel title="Latest scan" action={scan ? <ScanStatus status={scan.status} /> : null}>
+        {scan ? <>
+          <ScanSummary scan={scan} observedAt={workspace.observedAt} />
+          <div className="scan-body scan-run-actions">
+            <div className="scan-actions">
+              {scan.can_pause ? <button className="button" type="button" disabled={disabled} onClick={() => void workspace.act("pause")}><Pause size={15} aria-hidden />Pause</button> : null}
+              {scan.can_resume ? <button className="button" type="button" disabled={disabled} onClick={() => void workspace.act("resume")}><Play size={15} aria-hidden />Resume</button> : null}
+              {scan.can_cancel ? <button className="button" type="button" disabled={disabled} onClick={() => setConfirmCancel(true)}><Square size={15} aria-hidden />Cancel scan</button> : null}
+              <RetrySources workspace={workspace} label="Retry Failed Jobs" />
+              <DownloadScanReport scanId={scan.id} key={scan.id} />
+              <TextLink to="tenders">View Results</TextLink>
+              <TextLink to="assistance">Review CAPTCHA Tasks</TextLink>
+            </div>
+            {confirmCancel && scan.can_cancel ? <div className="scan-confirm">
+              <p>Cancel this scan? Completed page checkpoints and saved results are kept.</p>
+              <div className="scan-actions">
+                <button className="button" type="button" onClick={() => setConfirmCancel(false)}>Keep scan</button>
+                <button className="button" type="button" disabled={disabled} onClick={async () => {
+                  if (await workspace.act("cancel")) setConfirmCancel(false);
+                }}>Confirm cancellation</button>
+              </div>
+            </div> : null}
+          </div>
+        </> : <Empty icon={Radar} title={workspace.loadError ? "Scan service unavailable" : scan === undefined ? "Loading scan history" : "No scan has been recorded"}>
+          {workspace.loadError ? "Check local service readiness and refresh." : scan === undefined ? "Reading the latest scan from the local database." : "Start a Quick Scan to queue listing pages and monitor their checkpoints here."}
+        </Empty>}
+      </Panel>
+
+      {scan ? <>
+        <ScanOperations scan={scan} />
+        <Panel title="Source progress" subtitle="Listing checkpoints and registry sources outside the latest run." action={<TextLink to="coverage">Source health and recovery</TextLink>}>
+          {scan.sources.length || sources.length ? <ScanSources workspace={workspace} registry={sources} /> :
+            <Empty icon={Layers3} title="No sources in this scan">Check the registry for current source access and coverage.</Empty>}
+        </Panel>
+        <ScanTimeline scan={scan} />
+      </> : null}
+      <ScanHistory latestScanId={scan?.id} latestStatus={scan?.status} />
+    </>
+  );
+}

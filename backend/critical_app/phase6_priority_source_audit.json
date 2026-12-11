@@ -1,0 +1,75 @@
+{
+  "aimss": {
+    "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "classification": "shared_publication",
+    "shared_with": "hp-etenders",
+    "detail": "The Himachal Pradesh gazette confirms the institute at Chamiana. Himachal Pradesh eTenders lists AIMSS under the Directorate of Medical Education and Research. Observed surgical supplies notice 2026_AIMS_143917_1. Historical ultrasound tender 2025_AIMS_100627_1 lists a tender PDF and BOQ with an elapsed download window. The public organisation scope is limited to displayed notices.",
+    "checked_date": "2026-11-28"
+  },
+  "kamla-nehru": {
+    "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "classification": "shared_publication",
+    "shared_with": "hp-etenders",
+    "detail": "The IGMC citizen charter identifies the Shimla state hospital. Himachal Pradesh eTenders lists its tenders under the Directorate of Medical Education and Research and IGMC (MS KNSH M and C Shimla), including surgical consumables 2026_IGMC1_148522_1 and historical neonatal transport incubator 2026_IGMC1_146986_1. Historic and amended notices require separate checks.",
+    "checked_date": "2026-11-28"
+  },
+  "himachal-health": {
+    "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "classification": "shared_publication",
+    "shared_with": "hp-etenders",
+    "detail": "The Department of Health and Family Welfare links its Online Tenders to Himachal Pradesh eTenders, and published bidding instructions direct readers there for amendments. The department was absent from the default organisation index on the live check. Its filtered search requires CAPTCHA.",
+    "checked_date": "2026-11-28"
+  },
+  "himachal-medical-education": {
+    "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "classification": "shared_publication",
+    "shared_with": "hp-etenders",
+    "detail": "The Directorate's own expression-of-interest and notice pages mainly show education and staffing notices. The state eTenders default organisation link returned 26 procurement rows, including Chamba C-arm 2026_GMCC_148679_1. Deep and Comprehensive scans monitor this public scope. Tender originals and current legal status require separate checks.",
+    "checked_date": "2026-11-28"
+  },
+  "himachal-district-hospitals": {
+    "url": "https://dduzhshimla.hp.gov.in/tenders/",
+    "classification": "manual_only",
+    "detail": "DDU Zonal Hospital Shimla displayed a historical medicine shop tender and correction. Its robots endpoint denied the application client. The Kullu district archive publishes a separate PPP medical laboratory procurement and corrigendum. Search district and hospital notice sections alongside Himachal Pradesh eTenders. The district cohort has no verified statewide institutional listing.",
+    "checked_date": "2026-11-28"
+  },
+  "pgims-rohtak": {
+    "url": "https://uhsr.ac.in/tenders",
+    "classification": "shared_publication",
+    "shared_with": "uhsr-rohtak",
+    "detail": "UHSR hosts official tender originals issued by PGIMS, and GeM independently publishes the verified PGIMS infusion pump bid GEM/2026/B/8319460. The legacy PGIMS site and its robots endpoint timed out for the direct client.",
+    "checked_date": "2026-11-28"
+  },
+  "aiims-nci-jhajjar": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "detail": "The central AIIMS tender list returned NCI Jhajjar procurement and date extension notices that identify GeM or CPPP bids. AIIMS policy allows downloads and requires approval for other use and inbound website links. GeM and CPPP offer separate issuer routes.",
+    "checked_date": "2026-11-28"
+  },
+  "esic-haryana": {
+    "url": "https://eprocure.gov.in/eprocure/app",
+    "classification": "permission_required",
+    "detail": "Official ESIC Faridabad PDFs show ICU and orthopaedic equipment tenders, and some notices identify CPPP as a parallel route. ESIC requires permission to reproduce its material. The separate Haryana state ESI current and archive categories displayed no notices.",
+    "checked_date": "2026-11-28"
+  },
+  "haryana-health": {
+    "url": "https://haryanahealth.gov.in/notice-category/tenders/",
+    "classification": "permission_required",
+    "detail": "The Health Department's current tender list showed one care-support notice. Its archive showed five entries including a historical diagnostic screening tender with a Haryana eTenders ID. The department requires prior permission for material reproduction.",
+    "checked_date": "2026-11-28"
+  },
+  "haryana-district-hospitals": {
+    "url": "https://etenders.hry.nic.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "classification": "shared_publication",
+    "shared_with": "haryana-etenders",
+    "detail": "Official notices establish direct Civil Surgeon publishing in the state portal and HMSCL procurement for Civil Hospital Ambala. The public organisation index had only broad Haryana Government and Haryana Board Corporation entries. Existing state discovery is partial and district-wide coverage remains unverified.",
+    "checked_date": "2026-11-28"
+  },
+  "uttarakhand-district-hospitals": {
+    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "classification": "shared_publication",
+    "shared_with": "uttarakhand-etenders",
+    "detail": "The Uttarakhand state portal's public CMS Govt. Base Hospital Kotdwar listing returned four notices, including radiology film supplies 2026_GBHK0_102698_1. The corresponding historical 2025 film procurement has an official cancellation. The automated route covers the named buyer's displayed notices. Other hospitals require separate checks.",
+    "checked_date": "2026-11-28"
+  }
+}

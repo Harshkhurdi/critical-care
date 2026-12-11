@@ -1,0 +1,17 @@
+.storage-readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+  margin: .5rem 0 1rem;
+}
+
+.storage-readouts dt { font-size: .85rem; }
+.storage-readouts dd { margin: .25rem 0 0; font-weight: 650; }
+.storage-form, .storage-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: 1rem; align-items: end; }
+.storage-form label { display: flex; flex-direction: column; gap: .35rem; font-size: .85rem; }
+.storage-form input, .storage-form select { min-height: 2.2rem; }
+.storage-form input { width: 8rem; }
+.storage-digest { overflow-wrap: anywhere; }
+.storage-reset { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid currentColor; }
+.storage-reset summary { cursor: pointer; font-weight: 600; }
+.storage-reset li { margin-block: .35rem; }
