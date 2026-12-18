@@ -2,6 +2,7 @@
 
 import csv
 from dataclasses import asdict, dataclass
+from datetime import datetime
 import io
 import os
 import re
@@ -22,7 +23,7 @@ from critical_app.reverse_auction import extract_reverse_auction
 
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 DOCUMENT_TYPES = {"pdf", "html", "htm", "csv", "xlsx", "xls"}
-PARSER_VERSION = "official-layout-13"
+PARSER_VERSION = "official-layout-14"
 MAX_TEXT = 160_000
 MAX_ROWS = 2_000
 MAX_WORKSHEETS = 12
@@ -35,13 +36,14 @@ CATEGORIES = {
         r"(?:(?:icu|neonatal(?: transport)?|portable|transport|adult|paediatric|pediatric) )?ventilators?"
         r"|neonatal ventilators? with nippv"
         r"|high frequency oscillatory neonatal ventilator"
-        r"|icu ventilator with automatic closed loop weaning with proportional assist ventilation pav"
+        r"|icu ventilator with automatic closed[ -]loop weaning with (?:proportional assist ventilation )?pav"
     ),
     "DEFIBRILLATORS": (
         r"(?:automated|automatic) external defibrillators?(?: \(aeds?\))?|aeds?"
         r"|(?:(?:cardiac|biphasic|manual|external|automated|automatic) )?defibrillators?"
         r"(?: with (?:a |integrated )?(?:(?:ecg|cardiac|patient) )?monitors?"
-        r"| with (?:tc |transcutaneous )?pacing(?: mode)?| with cpr monitoring and tc pacing)?"
+        r"| with (?:tc |transcutaneous )?pacing(?: mode)?| with cpr monitoring and tc pacing"
+        r"| with external pacers?| with recorder and monitor)?"
         r"|cardiac monitors? with defibrillators?|cardiac monitoring with biphasic defibrillators?"
         r"|philips heart ?start hs1 aed|defibrilator"
     ),
@@ -51,10 +53,15 @@ CATEGORIES = {
         r"(?:\s*-\s*(?:high|low)[ -]end)?"
         r"(?: with (?:central monitoring (?:station|system)|(?:invasive|non[ -]?invasive) (?:blood pressure|monitoring)))?"
         r"|dr diaz multi parameters pm12 12 point 1 inch patient monitor"
-        r"|multipara monitor(?: with stand)?|mulitpara monitor with stand|multipara patient monitor le1"
+        r"|multipara monitor(?: with stand| high end)?|mulitpara monitor with stand|multipara patient monitor le1"
+        r"|(?:high[ -]end )?multipara monitor with electronic data management system"
+        r"|high[ -]end multiparameter modular patient monitor"
+        r"|patient monitor with (?:neon[ae]l probe|neonatal probe|nibp,? etco2)"
+        r"|multipara bedside monitors? \(?(?:non[ -]?)?invasive\)?"
+        r"|(?:high|low)[ -]end patient monitors?"
     ),
     "C_ARM": (
-        r"(?:(?:mobile|digital|compact|surgical) )?c[ -]?arms?"
+        r"(?:(?:mobile|digital|compact|surgical) )?c[ _-]?arms?"
         r"(?: (?:imaging|x[ -]?ray|fluoroscopy|fluoroscope x\s*-?\s*ray))?(?: (?:machines?|systems?))?"
         r"|c[ -]?arms? with flat panel detectors?"
     ),
@@ -65,7 +72,7 @@ QUALIFIERS = re.compile(
     r"testers?|calibrators?|simulators?|rental|repair|consumables?|replacement|batter(?:y|ies)|cables?)\b", re.I,
 )
 ITEM_FIELD = re.compile(
-    r"^(?:[^\x00-\x7f][^/]{0,100}/\s*)?(?:item category|description of (?:goods|item)|item description)"
+    r"^(?:[^\x00-\x7f][^/]{0,100}/\s*)?(?:item category|description of (?:goods|item)|item description|item title|item name)"
     r"(?:\s*[:：]\s*(.*)|\s*\t+(.+)|\s*)$",
     re.I,
 )
@@ -73,7 +80,45 @@ GEM_PURCHASE_LABEL = re.compile(r"Item Category", re.I)
 GEM_REFERENCE = re.compile(r"\bGEM/\d{4}/[BR]/\d{1,18}\b")
 GEM_ITEM_SEPARATOR = re.compile(r"\s+,\s+")
 GEM_HEADING_QUANTITY = re.compile(r"\s*\(\s*([1-9]\d{0,7})\s+(?:pieces?|sets?|numbers?)\s*\)\s*$", re.I)
-BOQ_HEADERS = {"item description", "description of item", "description of goods", "item category", "item name", "product name"}
+BOQ_HEADERS = {
+    "item description", "description of item", "description of goods", "item category", "item name", "product name",
+    "name of the item", "name of item", "description of equipment", "equipment name", "name of equipment",
+    "name of the equipment", "brief description of goods", "short description of goods", "description of items",
+}
+QUANTITY_COLUMN = re.compile(
+    r"(?:(?:item|total|required) )?(?:quantity|qty)\.?(?: required)?(?: (?:in )?\(?(?:nos?\.?|numbers?|units?|sets?|pcs|pieces?)\)?)?"
+)
+LOT_HEADER = re.compile(r"(?:lot|schedule|tender)[ .-]*(?:id|no\.?|number|code)|lot")
+SERIAL_HEADER = re.compile(r"s[ .]*(?:l?[ .]*n[ .]*o|r)\.?|serial(?: no\.?| number)?")
+
+
+def purchase_quantity(value):
+    """Accept whole equipment counts, never prices, ranges, dates or delivery days."""
+    match = re.fullmatch(
+        r"0*([1-9][0-9]{0,7})(?:\.0+)?(?:\s*(?:nos?\.?|units?|numbers?|sets?|pcs|pieces?))?",
+        value.strip(), re.I,
+    )
+    return int(match[1]) if match else None
+
+
+def purchase_columns(header):
+    labels = [normalized_cell(label_text(cell)).casefold() for cell in header]
+    titles = [i for i, name in enumerate(labels) if name == "item title"]
+    descriptions = titles or [i for i, name in enumerate(labels) if name in BOQ_HEADERS or name == "description"]
+    counts = [i for i, name in enumerate(labels) if QUANTITY_COLUMN.fullmatch(name)]
+    if len(descriptions) != 1 or len(counts) != 1:
+        return {}
+    fields = {"description": descriptions[0], "quantity": counts[0]}
+    for index, name in enumerate(labels):
+        if LOT_HEADER.fullmatch(name):
+            fields["lot"] = index
+        if SERIAL_HEADER.fullmatch(name) or name == "item number":
+            fields["serial"] = index
+        if name in {"unit", "unit of measure", "uom"}:
+            fields["unit"] = index
+        if name in {"bid end date/time", "closing date", "submission deadline", "bid submission end date"}:
+            fields["deadline"] = index
+    return fields
 
 
 def equipment_category(description):
@@ -476,7 +521,7 @@ def extract_document(blob, kind, *, allow_ocr=True, checkpoints=None, save_check
                         "notes": notes, "parser_version": PARSER_VERSION, "buyer_finalization": finalization}
             findings = extract_sections(sections, notes, layout_fields=layout_fields, layout_destinations=destinations)
             if sections:
-                fields, items = cover_evidence(sections[0][1])
+                fields, items = cover_evidence(sections[0][1], sections=sections)
                 if fields:
                     findings["fields"].update(fields)
                     findings["items"] = items or findings["items"]
@@ -501,6 +546,17 @@ def clean_line(value):
 def label_text(line):
     # Bilingual GeM fields start after a slash and the local font can emit control characters.
     if "/" in line and re.search(r"[\u0900-\u097f]", line):
+        # Older forms print English first, e.g. Bid End Date/Time/<Hindi>.
+        # A printed value can follow the second language on the same line.
+        first = re.match(
+            r"^(Bid (?:Number|End Date/Time|Opening Date/Time)|Dated|Ministry/State Name|Department Name|"
+            r"Organi[sz]ation Name|Office Name|Item Category|Total Quantity|Address|S\.?\s*No\.?|"
+            r"Consignee(?: Reporting/Officer)?|Quantity|Delivery Days|Technical Specifications)\s*/", line, re.I)
+        if first:
+            inline = re.search(r"[:：]\s*(\S.*)$", line[first.end():])
+            return first[1] + (": " + inline[1] if inline else "")
+        if line.casefold().startswith("consignees/reporting officer/") and "quantity/" in line.casefold():
+            return "Consignees/Reporting Officer and Quantity"
         english = re.search(r"/\s*([A-Za-z][ -~]*)$", line)
         if english:
             return english[1].strip()
@@ -514,14 +570,19 @@ LABELS = {
     "office": r"Office Name|Buyer Office(?: Name)?|Name of (?:the )?Office",
     "ministry": r"Ministry(?:/State)? Name|Name of (?:the )?Ministry",
     "department": r"Department Name|Name of (?:the )?Department",
-    "bid_reference": r"Bid Number|Tender ID|Bid No\.?",
+    "bid_reference": r"(?:GeM )?Bid (?:Number|No\.?)|Tender (?:ID|No\.?|Reference(?: No\.?)?)|Quotation No\.?",
     "publication_date": r"Dated|Date of Publication|Publication Date",
-    "consignee": r"Consignee Address|Delivery Location|Delivery Address",
+    "consignee": r"Consignee Address|Delivery Location|Delivery Address|Place of Delivery|Address of (?:the )?Consignee",
     "consignee_name": r"Consignee Name|Name of (?:the )?Consignee",
     "bid_opening": r"Bid Opening Date/Time|Bid Opening Date",
     "submission_start": r"Bid Start Date\s*/\s*Time|Bid Submission Start Date(?:\s*/\s*Time)?|Submission Start Date(?:\s*/\s*Time)?",
-    "submission_deadline": r"Bid End Date/Time|Bid Submission End Date|Last Date for (?:Bid )?Submission|Closing Date",
-    "revised_deadline": r"Revised Bid End Date/Time|Extended Bid End Date/Time|Revised Submission Deadline|Bid extended to",
+    "submission_deadline": (r"Bid End Date\s*/\s*Time|Bid Submission (?:End|Closing) Date(?:\s*/\s*Time)?|"
+                            r"Last Date(?: and Time)? (?:for|of) (?:online )?(?:Bid )?(?:Submission|Receipt)"
+                            r"(?: of (?:the )?(?:sealed )?(?:bids?|tenders?|quotations?))?|"
+                            r"(?:Tender |Bid )?Closing Date(?: and Time)?|Submission Deadline"),
+    "revised_deadline": (r"(?:Revised|Extended|New) (?:Bid End Date\s*/\s*Time|Submission Deadline|"
+                         r"Bid Submission End Date(?:\s*/\s*Time)?|Closing Date|Last Date for (?:Bid )?Submission)|"
+                         r"Bid (?:is )?extended (?:up )?to|Bid Submission (?:date|deadline) (?:is )?extended (?:up )?to"),
     "revised_opening": r"Revised Bid Opening Date/Time|Revised Opening Date",
     "amendment_date": r"Corrigendum Date|Amendment Date",
     "declared_status": r"Tender Status|Bid Status|Procurement Status",
@@ -539,9 +600,11 @@ DATE_VALUE = re.compile(
     r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?",
     re.I,
 )
-LAYOUT_FIELD_KEYS = ("organization", "buyer_name", "office", "ministry", "department", "bid_opening")
+LAYOUT_FIELD_KEYS = ("organization", "buyer_name", "office", "ministry", "department", "bid_opening",
+                     "submission_deadline", "revised_deadline")
 LAYOUT_SIGNAL = re.compile(
-    r"Consignees\s*/\s*Reporting|Reporting/Officer|Consignee (?:Name|Address)|Delivery (?:Address|Location|Schedule)|"
+    r"Consignees?\b|Reporting/Officer|Delivery (?:Address|Location|Schedule)|List of Requirements|"
+    r"(?:\bQty\b|\bQuantity\b)|"
     + "|".join(LABELS[key] for key in LAYOUT_FIELD_KEYS),
     re.I,
 )
@@ -556,6 +619,32 @@ def normalized_cell(value):
     return " ".join(clean_line(" ".join((value or "").splitlines())).split())
 
 
+def printed_date(value):
+    """Recognize explicit Indian dates and clocks without inventing a missing time."""
+    value = re.sub(r"\s+(?:at|up ?to|by)\s+", " ", value.strip(), flags=re.I)
+    value = re.sub(r"\s+(?:IST|hrs\.?)$", "", value, flags=re.I)
+    value = re.sub(r"(\d{1,2})[.](\d{2})(?=\s*[ap]\.?m\.?$)", r"\1:\2", value, flags=re.I)
+    value = re.sub(r"(\d:\d{2})\s*([ap])\.?m\.?$", r"\1 \2M", value, flags=re.I)
+    value = re.sub(r" 12:00 noon$", " 12:00", value, flags=re.I)
+    if not DATE_VALUE.fullmatch(value):
+        return None
+    raw_day, _, clock = value.partition(" ")
+    separator = re.search(r"\D", raw_day)[0]
+    date_format = "%Y-%m-%d" if raw_day[4:5] == "-" else separator.join(("%d", "%m", "%Y"))
+    suffix = ""
+    if clock:
+        suffix = (" %I:%M" if " " in clock else " %H:%M") + (":%S" if clock.count(":") == 2 else "")
+        if " " in clock:
+            suffix += " %p"
+    try:
+        parsed = datetime.strptime(value, date_format + suffix)
+    except ValueError:
+        return None
+    if suffix == " %I:%M:%S %p":
+        return parsed.strftime(date_format + " %H:%M:%S")
+    return value
+
+
 def official_value(value):
     return (value and len(value) <= 250 and
             not re.fullmatch(r"(?:n\s*/?\s*a|not applicable|nil|[-–—*]+)", value, re.I))
@@ -567,13 +656,15 @@ def positive_integer(value):
 
 def delivery_record(address, location, quantity=None, **details):
     postal_code = "PIN " + details["reported_pin"] if details.get("reported_pin") else ""
-    address_fields = (address, details.get("reported_district"), details.get("reported_state"), postal_code)
+    address_fields = (address, details.get("reported_city"), details.get("reported_district"),
+                      details.get("reported_state"), postal_code)
     with measure("geographic_verification"):
         geography = classify_delivery(", ".join(value for value in address_fields if value))
     values = {
         "address": address[:600], "location": location, "quantity": quantity,
         "geography": asdict(geography),
         "district": geography.district, "state": geography.state, "pin_code": geography.pin_code,
+        "city": details.get("reported_city"),
         "institution": geography.institution, "excerpt": address[:750],
         **details,
     }
@@ -584,11 +675,11 @@ def delivery_header(row):
     labels = [label_text(cell).casefold() for cell in row]
     columns = {}
     for index, label in enumerate(labels):
-        if re.fullmatch(r"s[ .]*(?:n[ .]*o|r)\.?|serial(?: no\.?)?", label):
+        if SERIAL_HEADER.fullmatch(label):
             columns["row"] = index
         if re.match(r"(?:consignee|reporting officer)\b", label) and not re.search(r"address|location", label):
             columns["consignee_name"] = index
-        if re.fullmatch(r"(?:(?:consignee|delivery) )?address|delivery location", label):
+        if re.fullmatch(r"(?:(?:consignee|delivery|installation) )?address|delivery location|place of delivery", label):
             columns["address"] = index
         if re.match(r"(?:quantity|qty\b)", label):
             columns["quantity"] = index
@@ -598,17 +689,20 @@ def delivery_header(row):
             columns["delivery_days"] = index
         if re.match(r"delivery schedule\b", label):
             columns["installments"] = index
-        if re.fullmatch(r"(?:delivery )?district(?: name)?", label):
+        if re.fullmatch(r"(?:(?:delivery|consignee) )?(?:city|town)(?: name)?", label):
+            columns["reported_city"] = index
+        if re.fullmatch(r"(?:(?:delivery|consignee) )?district(?: name)?", label):
             columns["reported_district"] = index
-        if re.fullmatch(r"(?:delivery )?state(?: name)?", label):
+        if re.fullmatch(r"(?:(?:delivery|consignee) )?state(?: name)?", label):
             columns["reported_state"] = index
-        if re.fullmatch(r"pin(?: ?code)?|postal code", label):
+        if re.fullmatch(r"(?:(?:delivery|consignee) )?(?:pin(?:[ -]?code)?|postal code)", label):
             columns["reported_pin"] = index
         if re.fullmatch(r"(?:delivery )?institution(?: name)?", label):
             columns["reported_institution"] = index
-        if re.fullmatch(r"(?:item|equipment) (?:name|description)|description of (?:item|equipment)", label):
+        if label in BOQ_HEADERS | {"item title"}:
             columns["reported_item"] = index
-    if "address" in columns and ({"row", "consignee_name"} & columns.keys()) and (
+    if ("address" in columns or ("reported_city" in columns and "reported_pin" in columns)) and (
+        {"row", "consignee_name", "reported_item"} & columns.keys()) and (
         {"quantity", "installments"} & columns.keys()
     ):
         return columns
@@ -622,13 +716,15 @@ def geometry_delivery(rows, location, table_bounds=None):
         return []
     results = []
     for index, row in enumerate(rows[header_index + 1:], header_index + 1):
-        address = row[columns["address"]]
+        if len(row) != len(rows[header_index]):
+            continue
+        address = row[columns.get("address", columns.get("reported_city"))]
         serial = positive_integer(row[columns["row"]]) if "row" in columns else None
         if "row" in columns and serial is None:
             continue
         if not address or split_quantity_header(address) or not any(char.isalpha() for char in address[0:600]):
             continue
-        quantity = positive_integer(row[columns["quantity"]]) if "quantity" in columns else None
+        quantity = purchase_quantity(row[columns["quantity"]]) if "quantity" in columns else None
         name = row[columns["consignee_name"]] if "consignee_name" in columns else None
         days = positive_integer(row[columns["delivery_days"]]) if "delivery_days" in columns else None
         excerpt = " | ".join(cell for cell in row if cell)[:750]
@@ -640,7 +736,7 @@ def geometry_delivery(rows, location, table_bounds=None):
         details.update({key: row[column] for key, column in columns.items() if key.startswith("reported_") and row[column]})
         if "reported_item" in details:
             details["item_description"] = details["reported_item"]
-        if "installments" in columns and index + 1 < len(rows):
+        if "installments" in columns and index + 1 < len(rows) and len(rows[index + 1]) == len(row):
             schedule = rows[index + 1][columns["installments"]]
             match = re.search(r"/\s*quanti\s*ty\s+((?:[1-9][0-9]{0,7}\s*)+)$", schedule, re.I)
             if match:
@@ -652,6 +748,92 @@ def geometry_delivery(rows, location, table_bounds=None):
             details["quantity_kind"] = "service_equipment"
         results.append(delivery_record(address, location, quantity, **details))
     return results
+
+
+def purchase_table(rows, location, *, source_text=""):
+    """Read explicit BOQ columns. A price, deposit or aggregate is never an item count."""
+    evidence = []
+    for start, header in enumerate(rows):
+        columns = purchase_columns(header)
+        if not columns:
+            continue
+        if "description" in (value.casefold() for value in header) and "serial" not in columns:
+            continue
+        if delivery_header(header):
+            # An allocation is not an additional purchase.
+            return []
+        for index, row in enumerate(rows[start + 1:], start + 2):
+            if len(row) != len(header) or purchase_columns(row):
+                break
+            serial = row[columns["serial"]] if "serial" in columns else None
+            if serial is not None and not re.fullmatch(r"0*[1-9]\d{0,5}[.)]?", serial):
+                continue
+            description = row[columns["description"]]
+            quantity = purchase_quantity(row[columns["quantity"]])
+            if not quantity or not official_value(description):
+                continue
+            entry = {"location": f"{location} · row {index}", "description": description, "quantity": quantity,
+                     "excerpt": " | ".join(cell for cell in row if cell)[:750]}
+            if serial:
+                entry["row"] = int(serial.rstrip(".)"))
+            if "unit" in columns:
+                entry["unit"] = row[columns["unit"]][:60]
+            if "lot" in columns:
+                lot_key = row[columns["lot"]]
+                # A split PDF text layer may place underscores in a separate span.
+                # Accept a reconstructed HITES identifier only if also printed verbatim.
+                parts = re.fullmatch(r"(20\d\d) (HITE|HLL) (\d{4,9}) (\d{1,4}) _ _ _", lot_key)
+                if parts and "_".join(parts.groups()) in source_text:
+                    lot_key = "_".join(parts.groups())
+                if not re.fullmatch(r"(?=[A-Za-z0-9./_-]*\d)[A-Za-z0-9][A-Za-z0-9./_-]{0,89}", lot_key):
+                    continue
+                entry.update(lot_key=lot_key, lot_label=description)
+                if "deadline" in columns:
+                    entry["deadline"] = printed_date(row[columns["deadline"]])
+            evidence.append(("purchase_row", "Purchase schedule", entry))
+            if len(evidence) > MAX_SHEET_ITEMS:
+                break
+        return evidence
+    return []
+
+
+def allocation_table(raw_rows, location):
+    """Read a site matrix only when every column's units reconcile to the row total."""
+    if not raw_rows:
+        return []
+    header = [normalized_cell(cell) for cell in raw_rows[0]]
+    if (not 4 <= len(header) <= MAX_COLUMNS or not SERIAL_HEADER.fullmatch(header[0].casefold())
+            or header[1].casefold() not in BOQ_HEADERS
+            or not re.fullmatch(r"total(?: qty\.?| quantity)?", header[-1], re.I)):
+        return []
+    sites = header[2:-1]
+    if (len(set(sites)) != len(sites) or any(not official_value(site) or
+            re.search(r"price|rate|cost|amount|security|tax|GST|₹", site, re.I) for site in sites)):
+        return []
+    allocations = []
+    for raw_row in raw_rows[1:]:
+        # Merged ruling can put N independent records in each cell. Split
+        # only when all cells contain the same number of explicit lines.
+        if len(raw_row) != len(header):
+            return []
+        serials = (raw_row[0] or "").splitlines()
+        cells = [(cell or "").splitlines() for cell in raw_row]
+        if len(serials) > 1 and any(len(values) != len(serials) for values in cells):
+            return []
+        for group in zip(*cells) if len(serials) > 1 else [raw_row]:
+            row = [normalized_cell(value) for value in group]
+            if not any(row):
+                continue
+            number, total = positive_integer(row[0]), positive_integer(row[-1])
+            counts = [0 if value in {"0", "-", "–", "—"} else positive_integer(value) for value in row[2:-1]]
+            if (number != len(allocations) + 1 or not total or not official_value(row[1])
+                    or None in counts or sum(counts) != total or len(allocations) >= MAX_SHEET_ITEMS):
+                return []
+            allocations.append(("site_row", "Delivery allocation", {
+                "row": number, "description": row[1], "quantity": total, "sites": dict(zip(sites, counts)),
+                "location": f"{location} · row {number}", "excerpt": " | ".join(row)[:750],
+            }))
+    return allocations
 
 
 def pdf_text_lines(page, text_page):
@@ -718,8 +900,12 @@ def coordinate_delivery(lines, location):
 def pdf_layout(page, text_page, location, used_ocr, *, gem_cover=False):
     values, destinations = [], []
     if not used_ocr and (paths := page.get_drawings()):
+        content = page.get_text(textpage=text_page)
         for table in page.find_tables(paths=paths).tables:
-            rows = [[normalized_cell(cell) for cell in row] for row in table.extract()]
+            if table.col_count > MAX_COLUMNS or table.row_count > MAX_ROWS:
+                continue
+            raw_rows = table.extract()
+            rows = [[normalized_cell(cell) for cell in row] for row in raw_rows]
             if table.col_count == 2:
                 for label, value in rows:
                     label = label_text(label)
@@ -733,7 +919,12 @@ def pdf_layout(page, text_page, location, used_ocr, *, gem_cover=False):
                         match = FIELD_LABELS[key].fullmatch(label)
                         if match and not match[1]:
                             values.append((key, label, value))
+            values.extend(purchase_table(rows, location, source_text=content))
             destinations.extend(geometry_delivery(rows, location, [round(position, 1) for position in table.bbox]))
+        if re.search(r"\b(?:consignee address|site details|delivery schedule)\b", content, re.I):
+            for table in page.find_tables(paths=paths, strategy="lines_strict").tables:
+                if table.col_count <= MAX_COLUMNS and table.row_count <= MAX_SHEET_ITEMS + 1:
+                    values.extend(allocation_table(table.extract(), location))
     lines = pdf_text_lines(page, text_page)
     values.extend(coordinate_fields(lines, {key for key, _, _ in values}))
     if not destinations:
@@ -747,7 +938,9 @@ def gem_item_name(value):
 
 
 def split_quantity_header(value):
-    return value.strip().casefold() in {"q", "quan", "tity", "quantity", "qty"}
+    return (not any(c.isalpha() for c in value) or
+            value.strip().casefold() in {"q", "quan", "tity", "quantity", "qty", "s.no", "s.no.", "sl. no."}
+            or re.fullmatch(r"[\u0900-\u097f�\s]+/", value))
 
 
 @dataclass
@@ -827,7 +1020,7 @@ def bind_gem_delivery_items(lines, destinations, items, index, page_height, cont
 def consignee_rows(lines):
     # GeM renders its delivery schedule as serial, recipient, PIN/address, quantity, days.
     for index, line in enumerate(lines):
-        if not re.search(r"Consignees/Reporting Officer and Quantity\s*$", line, re.I):
+        if not re.search(r"Consignees\s*/\s*Reporting Officer and Quantity\s*$", label_text(line), re.I):
             continue
         head = lines[index + 1:index + 22]
         if not any("Address" in part for part in head) or not any("Quantity" in part for part in head):
@@ -838,7 +1031,8 @@ def consignee_rows(lines):
         row = lines[index + 1 + row_start:]
         serial = 1
         while row and row[0] == str(serial):
-            pin = next((i for i, part in enumerate(row[1:9], 1) if re.match(r"^[1-9]\d{5}\b", part)), None)
+            pin = next((i for i, part in enumerate(row[1:9], 1)
+                        if re.match(r"^(?:PIN(?: Code)?\s*[:-]?\s*)?[1-9]\d{2}\s?\d{3}\b", part, re.I)), None)
             if pin is None:
                 break
             end = next((i for i in range(pin + 1, min(len(row)-1, pin + 12))
@@ -849,8 +1043,53 @@ def consignee_rows(lines):
             row, serial = row[end+2:], serial+1
 
 
+CONSIGNEE_DETAILS = re.compile(
+    r"(?:(?:Consignee|Delivery) )?(City|Town|District|State|PIN(?:[ -]?Code)?|Postal Code)\s*[:：\t]\s*(.{1,100})", re.I,
+)
+SCHEDULE_REFERENCE = re.compile(
+    r"(?:NIB|TED|IFB|CFQ|Quotation|Tender) (?:Ref(?:erence)?|No)\.?\s*[:\-]?\s*"
+    r"((?:[A-Z][A-Z0-9./&()-]{1,24}/)[A-Z0-9.&() /_-]{2,115}?)"
+    r"(?:\s*[, ]\s*(?:Dt\.?|Dated)\s*[:\-]?\s*(\d{1,2}[-./]\d{1,2}[-./]\d{4}))?", re.I,
+)
+AMENDMENT_HEADING = re.compile(r"(?:Bid )?(?:Corrigendum|Amendment|Addendum)(?:\s*(?:No\.?|[-:–])?\s*[\dIVXL]+)?", re.I)
+SUPPORTING_CLAUSES = (
+    ("buyer_terms", re.compile(r"\b(?:terms (?:and|&) conditions|buyer.?s? (?:added )?(?:terms|ATC)|letter of bid|integrity pact|"
+                               r"additional terms|special conditions of contract|scope of supply)\b", re.I)),
+    ("technical_specification", re.compile(r"\b(?:(?:technical|general|equipment|product|buyer) specifications?|"
+                                           r"specifications? (?:of|for)|technical requirements?)\b", re.I)),
+    ("delivery", re.compile(r"\b(?:consignee address|delivery (?:address|period|schedule|location)|"
+                            r"place of (?:delivery|installation)|site details)\b", re.I)),
+    ("warranty", re.compile(r"\b(?:comprehensive )?warranty (?:period|for|of|shall|should|must)\b", re.I)),
+)
+
+
+def address_parts(lines):
+    """Only consume labelled fields contiguous with an explicit consignee address."""
+    result = {}
+    for line in lines[:5]:
+        match = CONSIGNEE_DETAILS.fullmatch(label_text(line))
+        if not match:
+            break
+        label, value = match[1].casefold(), match[2].strip()
+        if label.startswith(("pin", "postal")):
+            label = "pin"
+            value = re.sub(r"\s+", "", value)
+            if not re.fullmatch(r"[1-9]\d{5}", value):
+                break
+        elif not official_value(value):
+            break
+        key = "reported_" + ("city" if label == "town" else label)
+        if key in result:
+            break
+        result[key] = value
+    return result
+
+
 def extract_sections(sections, notes, *, layout_fields=None, layout_destinations=None):
     items, fields, excerpts, purchase_lines = [], {}, {}, []
+    rows, lots, site_rows, clauses, references = [], {}, [], {}, {}
+    amendment_heading = False
+    previous_tail = []
     notes = list(notes)
     layout_fields = layout_fields or {}
     destinations = list(layout_destinations or ())
@@ -863,10 +1102,17 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
             items.append(suggestion)
 
     def record_field(key, value, location, label):
+        if key in DATE_FIELDS:
+            printed = printed_date(value)
+            if printed:
+                value = printed
+            elif key == "revised_deadline":
+                notes.append("The published revised submission deadline could not be read as a date.")
+                return
+            else:
+                return
         if (not official_value(value) or (key == "consignee" and split_quantity_header(value))
                 or (key in DATE_FIELDS and not DATE_VALUE.fullmatch(value))):
-            if key == "revised_deadline" and official_value(value):
-                notes.append("The published revised submission deadline could not be read as a date.")
             return
         if key in fields and fields[key]["value"].casefold() != value.casefold():
             if key not in {"consignee", "consignee_name"}:
@@ -875,12 +1121,45 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
         fields.setdefault(key, {"value": value, "location": location})
         excerpts.setdefault(key, f"{label.split(':')[0]}: {value}")
 
-    for location, text in sections:
+    for section_number, (location, text) in enumerate(sections):
         lines = [clean_line(line) for line in text.splitlines() if clean_line(line)]
+        if section_number < 2:
+            amendment_heading |= any(AMENDMENT_HEADING.fullmatch(line) for line in lines[:12])
+        for reference in GEM_REFERENCE.findall(text.upper()):
+            if len(references) < 16:
+                references.setdefault(reference, location)
+        for clause, pattern in SUPPORTING_CLAUSES:
+            if clause not in clauses and (match := pattern.search(text)):
+                clauses[clause] = {"kind": clause, "location": location,
+                                   "excerpt": normalized_cell(text[max(0, match.start() - 30):match.end() + 170])}
         page_fields = layout_fields.get(location, [])
         geometry_keys = {key for key, _, _ in page_fields}
         for key, label, value in page_fields:
-            if key == "gem_purchase_items":
+            if key == "purchase_row":
+                if len(rows) >= MAX_SHEET_ITEMS:
+                    notes.append("Review was capped at 100 purchase rows.")
+                    continue
+                if lot_key := value.get("lot_key"):
+                    if previous := lots.get(lot_key):
+                        if any(previous.get(name) != value.get(name) for name in ("description", "quantity", "deadline")):
+                            notes.append("Conflicting values for a published lot in the same document.")
+                        continue
+                    lots[lot_key] = value
+                rows.append(value)
+                purchase_lines.append(value["description"])
+                item = item_suggestion(value["description"], value["location"], value["quantity"])
+                if item:
+                    if lot_key:
+                        item.update(lot_key=lot_key, description=f"{item['description']} ({lot_key})")
+                    if value.get("unit"):
+                        item["unit"] = value["unit"]
+                    items.append(item)
+            elif key == "site_row":
+                if len(site_rows) < MAX_SHEET_ITEMS:
+                    site_rows.append(value)
+                else:
+                    notes.append("Review was capped at 100 site allocations.")
+            elif key == "gem_purchase_items":
                 for description in GEM_ITEM_SEPARATOR.split(value):
                     record_purchase(description, location)
             else:
@@ -889,6 +1168,14 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
         page_labels = {}
         for index, line in enumerate(lines):
             label = label_text(line)
+            if extension := re.fullmatch(r"(" + LABELS["revised_deadline"] + r")\s+(\d.+)", label, re.I):
+                record_field("revised_deadline", extension[2], location, extension[1])
+                continue
+            if section_number < 5 and (identity := SCHEDULE_REFERENCE.fullmatch(normalized_cell(label))):
+                record_field("bid_reference", identity[1], location, "Tender reference")
+                if identity[2]:
+                    record_field("publication_date", identity[2], location, "Dated")
+                continue
             if re.search(r"(?:searched strings|search results).*GeMARPTS|GeMARPTS.*(?:search result|suggest)", label, re.I):
                 skip_suggestions = True
             if re.match(r"(?:Item Details|Bid Details|Technical Specifications)\s*$", label, re.I):
@@ -897,7 +1184,8 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
                 continue
             following = lines[index + 1] if index + 1 < len(lines) else ""
             field = ITEM_FIELD.fullmatch(label)
-            if field and not ("gem_purchase_items" in geometry_keys and GEM_PURCHASE_LABEL.fullmatch(label)):
+            if field and "purchase_row" not in geometry_keys and not (
+                    "gem_purchase_items" in geometry_keys and GEM_PURCHASE_LABEL.fullmatch(label)):
                 record_purchase((field[1] or field[2] or following).strip(), location)
             if re.fullmatch("Total Quantity", label, re.I) and re.fullmatch(r"[1-9]\d{0,7}", following):
                 fields.setdefault("total_quantity", {"value": following, "location": location})
@@ -912,12 +1200,12 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
                 value = (match[1] or following).strip()
                 if key == "consignee" and split_quantity_header(value):
                     continue
-                if key == "bid_reference" and not re.fullmatch(r"(?:GEM/\d{4}/[BR]/\d{1,18}|[A-Za-z0-9_-]{4,70})", value, re.I):
+                if key == "bid_reference" and not re.fullmatch(r"(?:GEM/\d{4}/[BR]/\d{1,18}|[A-Za-z0-9_./&()-]{4,110})", value, re.I):
                     continue
                 if not official_value(value) or any(p.fullmatch(label_text(value)) for p in FIELD_LABELS.values()):
                     continue
                 record_field(key, value, location, label)
-                page_labels.setdefault(key, []).append((index, value, f"{label.split(':')[0]}: {value}"))
+                page_labels.setdefault(key, []).append((index if match[1] else index + 1, value, f"{label.split(':')[0]}: {value}"))
         named = page_labels.get("consignee_name", [])
         last_address = -1
         for index, address, excerpt in page_labels.get("consignee", []):
@@ -925,13 +1213,19 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
             if len(named) == len(page_labels["consignee"]) == 1:
                 adjacent_names = [named[0][1]]
             name = adjacent_names[0] if len(adjacent_names) == 1 else None
-            if not any(destination["address"].casefold() == address.casefold() for destination in destinations):
-                destinations.append(delivery_record(address, location, consignee_name=name, excerpt=excerpt))
+            parts = address_parts(lines[index + 1:index + 6])
+            if not any(destination["address"].casefold() == address.casefold() and
+                       all(destination.get(key) == value for key, value in parts.items()) for destination in destinations):
+                if parts:
+                    excerpt = " | ".join([excerpt, *lines[index + 1:index + 1 + len(parts)]])[:750]
+                destinations.append(delivery_record(address, location, consignee_name=name, excerpt=excerpt, **parts))
             last_address = index
         if location not in geometry_pages:
-            for address, quantity in consignee_rows(lines):
+            for address, quantity in consignee_rows(previous_tail + lines):
                 if not any(d["location"] == location and d["address"] == address for d in destinations):
                     destinations.append(delivery_record(address, location, quantity))
+        # Carry only the adjacent schedule heading, never a row already read.
+        previous_tail = [line for line in lines[-3:] if "Consignees/Reporting Officer and Quantity" in label_text(line)]
     for buyer_key in ("buyer_name", "organization"):
         if buyer_key in fields:
             fields["buyer"] = fields[buyer_key]
@@ -985,5 +1279,24 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
         notes.append("Delivery evidence review was capped at 100 rows.")
     if not any(len(text.strip()) >= 20 for _, text in sections):
         notes.append("No readable notice text was found. Check the original and OCR configuration.")
-    return {"items": items[:100], "fields": fields, "field_excerpts": excerpts, "destinations": destinations[:100],
-            "notes": list(dict.fromkeys(notes))[:12], "parser_version": PARSER_VERSION}
+    if len(items) > MAX_SHEET_ITEMS:
+        notes.append("Review was capped at 100 qualifying purchase lines.")
+    # A note cap must never hide a conflict or an unread page from consumers.
+    notes = list(dict.fromkeys(notes))
+    result = {"items": items[:100], "fields": fields, "field_excerpts": excerpts, "destinations": destinations[:100],
+              "notes": notes[:12], "parser_version": PARSER_VERSION}
+    if len(notes) > 12:
+        result["review_required"] = True
+    if rows:
+        result["purchase_rows"] = rows
+    if lots:
+        result["lots"] = list(lots.values())
+    if site_rows:
+        result["site_allocations"] = site_rows
+    if clauses:
+        result["supporting_clauses"] = list(clauses.values())
+    if references:
+        result["recognized_references"] = [{"value": key, "location": where} for key, where in references.items()]
+    if amendment_heading or fields.keys() & {"amendment_date", "revised_deadline", "revised_opening"}:
+        result["document_role"] = "corrigendum"
+    return result

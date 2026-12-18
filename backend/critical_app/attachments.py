@@ -28,7 +28,9 @@ from critical_app.adapters.aiims_jammu import JAMMU_RECORD_ENABLED
 from critical_app.adapters.public_http import check_robots, has_captcha, public_get
 from critical_app.adapters.types import FetchError
 from critical_app.attachment_access import docx_findings, reviewed_buyer_file
-from critical_app.attachment_ocr import OCR_RECOVERY_VERSION, PREVIOUS_OCR_RECOVERY_VERSION, recover_attachment_pdf
+from critical_app.attachment_ocr import (
+    ARCHIVED_OCR_RECOVERY_VERSION, OCR_RECOVERY_VERSION, PREVIOUS_OCR_RECOVERY_VERSION, recover_attachment_pdf,
+)
 from critical_app.auto_verify_evidence import legal_attachment_reference
 from critical_app.database import database_engine
 from critical_app.document_extract import (
@@ -42,6 +44,7 @@ from critical_app.hll_bathinda_delivery import (
     REFERENCE as BATHINDA_REFERENCE,
 )
 from critical_app.hll_hp_delivery import HLL_HP_ATC, HLL_HP_ATC_URL, HLL_HP_ORIGINAL
+from critical_app.portal_route_policy import blocked_resource_sql, is_route_hold, record_resource_hold
 from critical_app.processing_metrics import measure_job
 from critical_app.reviewed_purchase_packages import without_package_binding
 
@@ -56,7 +59,9 @@ ACCESS_RECOVERY_VERSION = "buyer-file-formats-1"
 WORD_RECOVERY_VERSION = "buyer-word-body-2"
 HLL_ATC_RECOVERY_VERSION = "hll-atc-link-1"
 SHEET_RECOVERY_VERSION = f"attachment-sheet-1:{PARSER_VERSION}"
+MANUAL_REPLAY_VERSION = f"extracted-manual-1:{PARSER_VERSION}:{OCR_RECOVERY_VERSION}"
 SPREADSHEET_KINDS = {"csv", "xls", "xlsx"}
+ATTACHMENT_HOLD = blocked_resource_sql(page_key="'attachment'", source_key="'attachment'")
 INVENTORY_BATCH = 25
 MARKETPLACE = "mkp.gem.gov.in"
 FULFILMENT = "fulfilment.gem.gov.in"
@@ -86,7 +91,8 @@ class Route:
 
 
 class AttachmentAction(BaseModel):
-    action: Literal["inventory", "inventory_additional", "process", "resume", "retry_failed", "recover_supported", "deduplicate"]
+    action: Literal["inventory", "inventory_additional", "process", "resume", "retry_failed", "recover_supported",
+                    "reprocess_extracted_manual", "deduplicate"]
 
 
 class AttachmentReview(BaseModel):
@@ -397,12 +403,36 @@ def attachment_result(row):
     return {**row, "review_reason": reason, "next_review_action": action}
 
 
+def queue_extracted_manual(conn):
+    """Revisit extracted local files once per parser version or new match decision.
+
+    The worker rechecks the digest before touching the findings. Never extend
+    inventory, retry a download, or override a decision to leave a file unresolved.
+    """
+    return conn.execute(text("""
+        UPDATE attachment_inspections a
+        SET state='queued', recovery_method=:version, updated_at=clock_timestamp(),
+            detail='Waiting to reprocess the checksum-protected local copy.'
+        FROM document_files f
+        WHERE a.state='manual' AND a.extraction_state='extracted'
+          AND a.digest=f.digest AND a.kind=f.kind AND a.kind IN ('pdf','docx','csv','xls','xlsx')
+          AND a.duplicate_of IS NULL AND a.recovery_method IS DISTINCT FROM :version
+          AND a.outcome IS DISTINCT FROM 'confirmed_unrelated'
+          AND a.outcome IS DISTINCT FROM 'previously_processed_duplicate'
+          AND coalesce((SELECT r.action='confirm_match' AND r.digest=a.digest
+                        FROM attachment_review_decisions r WHERE r.attachment_id=a.id
+                        ORDER BY r.id DESC LIMIT 1), true)
+    """), {"version": MANUAL_REPLAY_VERSION}).rowcount
+
+
 def queue_supported_recovery(conn):
     link_official_corrigendum_copies(conn)
     queued = conn.execute(text("""
-        UPDATE attachment_inspections SET state='queued',recovery_method=:ocr,updated_at=clock_timestamp()
+        UPDATE attachment_inspections a SET state='queued',recovery_method=:ocr,updated_at=clock_timestamp()
         WHERE state='manual' AND digest IS NOT NULL AND kind='pdf' AND extraction_state='ocr_required'
           AND recovery_method IS DISTINCT FROM :ocr
+          AND coalesce((SELECT d.action='confirm_match' AND d.digest=a.digest FROM attachment_review_decisions d
+                        WHERE d.attachment_id=a.id ORDER BY d.id DESC LIMIT 1),true)
     """), {"ocr": OCR_RECOVERY_VERSION}).rowcount
     queued += conn.execute(text("""
         UPDATE attachment_inspections SET state='queued',recovery_method=:word,updated_at=clock_timestamp()
@@ -566,6 +596,8 @@ def attachment_action(body: AttachmentAction, request: Request):
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Attachment controls require a JSON request.")
     with attachment_db() as conn:
+        if body.action == "reprocess_extracted_manual":
+            return {"added": 0, "queued": queue_extracted_manual(conn)}
         # Explicit inventory refresh rescans protected audit parents by checksum.
         added = refresh_inventory(conn) if body.action == "inventory" else 0
         inspected = None
@@ -612,10 +644,10 @@ def attachment_detail(attachment_id: str):
         data["page_recovery"] = [dict(item) for item in conn.execute(text("""
             SELECT DISTINCT ON (page_number) page_number,checkpoint->>'status' AS status,checkpoint->>'reason' AS reason,
                    left(checkpoint->>'text',900) AS text
-            FROM attachment_page_checkpoints WHERE digest=:digest AND parser_version IN (:version,:previous)
-            ORDER BY page_number,(parser_version=:version) DESC
+            FROM attachment_page_checkpoints WHERE digest=:digest AND parser_version IN (:version,:previous,:archive)
+            ORDER BY page_number,(parser_version=:version) DESC,(parser_version=:previous) DESC
         """), {"digest": row["digest"], "version": OCR_RECOVERY_VERSION,
-                "previous": PREVIOUS_OCR_RECOVERY_VERSION}).mappings()]
+                "previous": PREVIOUS_OCR_RECOVERY_VERSION, "archive": ARCHIVED_OCR_RECOVERY_VERSION}).mappings()]
         data["sheet_recovery"] = [dict(item) for item in conn.execute(text("""
             SELECT page_number AS sheet_index,checkpoint->>'sheet_name' AS sheet_name,
                    checkpoint->>'status' AS status,(checkpoint->>'rows_inspected')::int AS rows_inspected,
@@ -668,7 +700,7 @@ def review_attachment(attachment_id: UUID, review: AttachmentReview):
                   "note": note, "parent": None, "duplicate": None}
         if action == "confirm_match":
             findings = conn.scalar(text("SELECT findings FROM document_files WHERE digest=:digest"), params)
-            valid = {parent["id"] for parent in matching_parents(conn, row, findings)}
+            valid = {parent["id"] for parent in matching_parents(conn, row, findings, selected=review.parent_document_id)}
             parent = conn.execute(text("""
                 SELECT d.id,d.tender_id FROM attachment_parents p JOIN tender_documents d ON d.id=p.parent_document_id
                 WHERE p.attachment_id=:id AND d.id=:parent
@@ -676,6 +708,10 @@ def review_attachment(attachment_id: UUID, review: AttachmentReview):
             if not parent or parent.tender_id not in valid:
                 raise HTTPException(409, "Choose an exact, non-conflicting official parent notice for this file.")
             params["parent"] = parent.id
+            conn.execute(text("""
+                UPDATE attachment_inspections SET recovery_method=NULL
+                WHERE id=:id AND recovery_method=:version
+            """), {"id": attachment_id, "version": MANUAL_REPLAY_VERSION})
         elif action == "mark_duplicate":
             params["duplicate"] = conn.scalar(text("""
                 SELECT other.id FROM attachment_inspections other JOIN attachment_parents op ON op.attachment_id=other.id
@@ -725,16 +761,22 @@ def attachment_original(attachment_id: str):
 def claim_attachment():
     with database_engine().begin() as conn:
         recover_interrupted(conn)
-        conn.execute(text("""
-            UPDATE attachment_inspections a SET state='blocked',outcome=CASE WHEN h.block_code='CAPTCHA_REQUIRED'
-                THEN 'requires_captcha_assistance' ELSE 'access_prohibited' END,last_error=h.block_code,
-                detail='An earlier request put this official host on hold.',updated_at=clock_timestamp()
-            FROM scan_hosts h WHERE a.state='queued' AND a.digest IS NULL AND a.host=h.host AND h.block_code IS NOT NULL
+        conn.execute(text(f"""
+            WITH held AS (
+                SELECT a.id,coalesce(h.block_code,{ATTACHMENT_HOLD}) AS code
+                FROM attachment_inspections a JOIN scan_hosts h USING(host)
+                WHERE a.state='queued' AND a.digest IS NULL
+            )
+            UPDATE attachment_inspections a SET state='blocked',outcome=CASE WHEN held.code='CAPTCHA_REQUIRED'
+                THEN 'requires_captcha_assistance' ELSE 'access_prohibited' END,last_error=held.code,
+                detail='A restriction applies to this official request.',updated_at=clock_timestamp()
+            FROM held WHERE a.id=held.id AND a.state='queued' AND a.digest IS NULL AND held.code IS NOT NULL
         """))
-        row = conn.execute(text("""
+        row = conn.execute(text(f"""
             SELECT a.* FROM attachment_inspections a JOIN scan_hosts h USING(host)
             WHERE a.state='queued' AND (
                 a.digest IS NOT NULL OR (a.access_requirement='public_robots_required' AND h.block_code IS NULL
+                    AND {ATTACHMENT_HOLD} IS NULL
                     AND (h.lease_until IS NULL OR h.lease_until<=clock_timestamp())
                     AND (h.next_allowed IS NULL OR h.next_allowed<=clock_timestamp())
                     AND (SELECT count(*) FROM scan_hosts WHERE lease_until>clock_timestamp())<:limit))
@@ -766,13 +808,18 @@ def locked_claim(conn, claim):
 def release_host(conn, claim, error=None):
     if claim["digest"] is not None:
         return
-    block = error.error_code if error and error.error_code in ACCESS_CODES - {"ROBOTS_DISALLOWED"} else None
-    delay = timedelta(seconds=max(15, error.retry_after_seconds or 0) if error else 2)
+    scoped = error and is_route_hold(error.error_code, error.http_status) and not getattr(error, "host_restriction", False)
+    if scoped:
+        record_resource_hold(conn, host=claim["host"], source_key="attachment", page_key="attachment",
+                             url=claim["url"], token=claim["lease_token"], code=error.error_code,
+                             retry_after=error.retry_after_seconds)
+    block = error.error_code if error and not scoped and error.error_code in ACCESS_CODES else None
+    delay = timedelta(seconds=max(2 if scoped else 15, error.retry_after_seconds or 0) if error else 2)
     conn.execute(text("""
         UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
             next_allowed=greatest(next_allowed,clock_timestamp()+:delay),
             block_code=coalesce(block_code,:block)
-        WHERE host=:host AND lease_token=:lease_token
+        WHERE host=:host AND lease_token=:lease_token AND lease_until>clock_timestamp()
     """), {**claim, "delay": delay, "block": block})
 
 
@@ -809,6 +856,16 @@ def measurement(conn, claim, stage, start, success, byte_length=None):
 
 def fail_attachment(conn, claim, error, *, retrieval=False):
     code = error.error_code
+    if claim.get("recovery_method") == MANUAL_REPLAY_VERSION:
+        # A failed local replay must not erase a previously extracted original
+        # or become eligible for network retrieval.
+        conn.execute(text("""
+            UPDATE attachment_inspections SET state='manual',outcome='requires_manual_review',
+                verification_state='unresolved',last_error=:code,detail=:detail,
+                recovery_method=NULL,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+            WHERE id=:id
+        """), {**claim, "code": code, "detail": str(error)})
+        return
     if code in ACCESS_CODES:
         state = "blocked"
         outcome = "requires_captcha_assistance" if code == "CAPTCHA_REQUIRED" else "access_prohibited"
@@ -976,37 +1033,79 @@ def extract_linked_document(body, claim, *, checkpoints=None, save_checkpoint=No
     }
 
 
-def matching_parents(conn, claim, findings):
-    fields = findings.get("fields", {})
-    extracted_reference = fields.get("bid_reference", {}).get("value", "").upper()
+def attachment_references(claim, findings):
+    """An OCR hint can signal a mismatch. It cannot establish an amendment."""
     reviewed = reviewed_buyer_file(claim["url"]) if claim["host"] == FULFILMENT else None
-    path_reference = reviewed[0] if reviewed else None
-    amendment = findings.get("amendment", {})
-    if amendment.get("conflicting_reference"):
-        return []
-    if any(note.startswith("Conflicting values for bid_reference") for note in findings.get("notes", [])):
+    references = {reviewed[0]} if reviewed else set()
+    for section in (findings, findings.get("ocr_review") or {}):
+        amendment = section.get("amendment") or {}
+        if (amendment.get("conflicting_reference") or
+                any(note.startswith("Conflicting values for bid_reference") for note in section.get("notes", []))):
+            return None
+        for ref in (section.get("fields", {}).get("bid_reference", {}).get("value"), amendment.get("reference"),
+                    *(entry.get("value") for entry in section.get("recognized_references", []))):
+            if ref:
+                references.add(ref.strip().upper())
+    return references if len(references) <= 1 else None
+
+
+def matching_parents(conn, claim, findings, *, selected=None):
+    references = attachment_references(claim, findings)
+    if references is None:
         return []
     parents = conn.execute(text(f"""
         SELECT t.id,coalesce(t.verified_reference,t.official_id) AS reference,
+            array_agg(DISTINCT d.digest) AS digests,
             bool_or(d.digest=:reviewed_parent_digest) AS reviewed_hll_parent
-        FROM attachment_parents p JOIN tender_documents d ON d.id=p.parent_document_id
-        JOIN tenders t ON t.id=d.tender_id JOIN sources s ON s.key=t.source_key
+        FROM attachment_parents p
+        JOIN tender_documents d ON d.id=p.parent_document_id
+        JOIN document_files f ON f.digest=d.digest
+        JOIN tenders t ON t.id=d.tender_id
         WHERE p.attachment_id=:id AND d.provenance='official_retrieval'
+          AND (CAST(:selected AS uuid) IS NULL OR d.id=:selected)
+          AND d.source_url IS NOT NULL
+          AND (nullif(f.findings #>> '{{fields,bid_reference,value}}','') IS NULL
+               OR upper(f.findings #>> '{{fields,bid_reference,value}}')=upper(coalesce(t.verified_reference,t.official_id)))
+          AND NOT coalesce(f.findings->'notes' @> '["Conflicting values for bid_reference in the same document."]',false)
           AND t.review_state<>'excluded' AND {JAMMU_RECORD_ENABLED}
         GROUP BY t.id
         ORDER BY t.id,reference
-    """), {**claim, "reviewed_parent_digest": HLL_HP_ORIGINAL if claim["url"] == HLL_HP_ATC_URL else None}).mappings().all()
-    return [parent for parent in parents if all(
-        not reference or reference == parent["reference"].upper()
-        for reference in (extracted_reference, amendment.get("reference"), path_reference)
-    )]
+    """), {**claim, "selected": selected,
+           "reviewed_parent_digest": HLL_HP_ORIGINAL if claim["url"] == HLL_HP_ATC_URL else None}).mappings().all()
+    matches = [p for p in parents if not references or p["reference"].upper() in references]
+    if len(matches) != 1:
+        return []
+    if selected or claim.get("recovery_method") in (MANUAL_REPLAY_VERSION, OCR_RECOVERY_VERSION):
+        if not any(read_protected_original(digest) is not None for digest in matches[0]["digests"]):
+            return []
+    return matches
+
+
+def supporting_evidence(claim, findings):
+    """Retain cited supporting material separately from qualifying purchases."""
+    if (claim["role"] not in {"buyer_terms", "product_specification", "boq_document"}
+            or findings.get("document_role") == "corrigendum" or findings.get("amendment")):
+        return False
+    route = attachment_route(claim["url"]) if audited_url(claim["url"]) == claim["url"] else None
+    if (not route or route.access != "public_robots_required" or
+            (route.role, route.kind) != (claim["role"], claim["kind"])):
+        return False
+    clauses = {entry["kind"] for entry in findings.get("supporting_clauses", [])
+               if entry.get("location") and entry.get("excerpt")}
+    if claim["role"] == "buyer_terms":
+        return bool(clauses or findings.get("purchase_rows") or findings.get("site_allocations") or
+                    any(d.get("geography", {}).get("status") in {"verified", "outside"}
+                        for d in findings.get("destinations", [])))
+    return "technical_specification" in clauses or bool(findings.get("purchase_rows"))
 
 
 def associate_findings(conn, claim, digest, findings, parents, amendment_reference):
     name = PurePosixPath(urlsplit(claim["url"]).path).name[:180]
     has_purchase_lines = claim["role"] in {"boq_document", "boq_line_items"}
     actionable = has_purchase_lines and bool(findings["items"])
-    refreshed_boq = actionable and claim.get("recovery_method") == BOQ_RECOVERY_VERSION
+    refreshed_boq = actionable and claim.get("recovery_method") in {
+        BOQ_RECOVERY_VERSION, MANUAL_REPLAY_VERSION, OCR_RECOVERY_VERSION, SHEET_RECOVERY_VERSION,
+    }
     verified = False
     updated = False
     for parent in parents:
@@ -1014,8 +1113,9 @@ def associate_findings(conn, claim, digest, findings, parents, amendment_referen
         params = {**claim, "tender": parent["id"], "digest": digest, "name": name, "is_amendment": is_amendment}
         # Use the tender lock taken by imports and the verification worker.
         locked = conn.scalar(text("""
-            SELECT id FROM tenders WHERE id=:tender AND review_state<>'excluded' FOR UPDATE
-        """), params)
+            SELECT id FROM tenders WHERE id=:tender AND review_state<>'excluded'
+              AND upper(coalesce(verified_reference,official_id))=upper(:reference) FOR UPDATE
+        """), {**params, "reference": parent["reference"]})
         if locked is None:
             continue
         already_linked = conn.scalar(text("""
@@ -1034,13 +1134,15 @@ def associate_findings(conn, claim, digest, findings, parents, amendment_referen
         for index, item in enumerate(findings["items"] if actionable and (not already_linked or refreshed_boq) else []):
             quantity = item.get("quantity")
             result = conn.execute(text("""
-                INSERT INTO tender_items(tender_id,item_key,description,category_key,classification,evidence,evidence_url,quantity)
-                SELECT :tender,:key,:description,:category,'review',:evidence,:url,:quantity
+                INSERT INTO tender_items(tender_id,item_key,description,category_key,classification,evidence,evidence_url,quantity,quantity_unit)
+                SELECT :tender,:key,:description,:category,'review',:evidence,:url,:quantity,:unit
                 WHERE NOT EXISTS (
                     SELECT FROM tender_items WHERE tender_id=:tender AND lower(btrim(description))=lower(btrim(:description))
-                ) ON CONFLICT (tender_id,item_key) DO NOTHING
+                ) AND NOT EXISTS (SELECT FROM manual_review_decisions WHERE tender_id=:tender)
+                ON CONFLICT (tender_id,item_key) DO NOTHING
             """), {**params, "key": f"doc:{digest}:{index}", "description": item["description"],
                    "category": item["category"], "evidence": f"{name} · {item['location']}",
+                   "unit": item.get("unit"),
                    "quantity": quantity if type(quantity) is int and 0 < quantity <= 2**31 - 1 else None})
             updated = updated or result.rowcount > 0
         fields = findings.get("fields", {})
@@ -1048,12 +1150,16 @@ def associate_findings(conn, claim, digest, findings, parents, amendment_referen
         reference = fields.get("bid_reference", {}).get("value", "").upper()
         if is_amendment and reference in {"", amendment_reference}:
             result = conn.execute(text("""
-                INSERT INTO verification_jobs(tender_id,action,reason)
-                SELECT :tender,'reprocess_saved','A linked original supplies new tender-matched evidence.'
+                WITH added AS (
+                INSERT INTO verification_jobs(tender_id,action,initialized,reason)
+                SELECT :tender,'reprocess_saved',true,'A linked original supplies new tender-matched evidence.'
                 WHERE NOT EXISTS (
                     SELECT FROM verification_jobs WHERE tender_id=:tender AND state IN ('queued','running')
                 )
-                ON CONFLICT DO NOTHING
+                ON CONFLICT DO NOTHING RETURNING id
+                )
+                INSERT INTO verification_steps(job_id,kind,url,digest)
+                SELECT id,'related',:url,:digest FROM added
             """), params)
             verified = verified or result.rowcount > 0
     return updated, verified
@@ -1107,10 +1213,18 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
         if error:
             fail_attachment(conn, claim, error)
             return
+        replay = claim.get("recovery_method") in {MANUAL_REPLAY_VERSION, OCR_RECOVERY_VERSION}
+        decision = conn.execute(text("""
+            SELECT action,digest,parent_document_id FROM attachment_review_decisions
+            WHERE attachment_id=:id ORDER BY id DESC LIMIT 1
+        """), claim).mappings().first()
+        confirmed = bool(decision and decision["action"] == "confirm_match" and
+                         decision["digest"] == digest and decision["parent_document_id"])
         findings = without_package_binding(findings)
         conn.execute(text("""
             UPDATE document_files SET findings=CAST(:findings AS jsonb) WHERE digest=:digest
-              AND NOT (findings ? 'matched_purchase_specifications')
+              AND NOT (findings ? 'matched_purchase_specifications' OR findings ? 'reviewed_original_base'
+                       OR findings ? 'buyer_finalization')
               AND (:recovered OR (:boq AND findings->>'layout' IS DISTINCT FROM 'gem_boq_line_items')
                    OR findings->>'parser_version' IS DISTINCT FROM :parser
                    OR findings #>> '{sheet_coverage,resumable}'='true'
@@ -1119,23 +1233,50 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
         """), {"digest": digest, "parser": PARSER_VERSION, "findings": json.dumps(findings),
                "recovered": bool(claim.get("recovery_method")),
                "boq": claim["role"] == "boq_line_items"})
-        notes = findings.get("notes", [])
-        needs_ocr = any("very little extractable text" in note or note.startswith(("OCR failed", "OCR was paused")) for note in notes)
+        notes = [*findings.get("notes", []), *findings.get("ocr_review", {}).get("notes", [])]
+        needs_ocr = any("very little extractable text" in note or note.startswith(
+            ("OCR failed", "OCR was paused", "Page recovery found unread content")) for note in notes)
         if recovery is not None:
             needs_ocr = recovery["needs_ocr"]
-        requires_review = any(note.startswith(("Conflicting values", "No readable notice", "Table geometry could not")) or
-                              "was capped" in note for note in notes)
-        official_bytes = claim["retrieval_state"] == "downloaded" or conn.scalar(text("""
-            SELECT EXISTS(SELECT FROM tender_documents WHERE digest=:digest AND source_url=:url
-                AND provenance='official_retrieval')
-        """), {"digest": digest, "url": claim["url"]})
-        parents = matching_parents(conn, claim, findings) if official_bytes else []
+        requires_review = (
+            not findings.get("sheet_coverage", {}).get("complete", True)
+            or findings.get("review_required")
+            or any(note.startswith(("Conflicting values", "No readable notice", "Table geometry could not",
+                                    "The published revised submission deadline could not"))
+                   or "was capped" in note or "were capped" in note or "may be unread" in note for note in notes)
+            or any("conflicting" in d.get("geography", {}).get("reason", "").lower()
+                   for d in findings.get("destinations", []))
+        )
+        parents = [] if decision and not confirmed else matching_parents(
+            conn, claim, findings, selected=decision["parent_document_id"] if confirmed else None)
+        if parents:
+            parent = parents[0]
+            if not conn.scalar(text(f"""
+                SELECT t.id FROM tenders t WHERE t.id=:tender AND t.review_state<>'excluded'
+                  AND upper(coalesce(t.verified_reference,t.official_id))=upper(:reference)
+                  AND {JAMMU_RECORD_ENABLED} FOR NO KEY UPDATE
+            """), {"tender": parent["id"], "reference": parent["reference"]}):
+                parents = []
+        official_bytes = bool(parents and (claim["retrieval_state"] == "downloaded" or conn.scalar(text("""
+            SELECT EXISTS(SELECT FROM tender_documents WHERE tender_id=:tender AND digest=:digest
+                AND source_url=:url AND provenance='official_retrieval')
+        """), {"tender": parents[0]["id"], "digest": digest, "url": claim["url"]})))
+        if not official_bytes:
+            parents = []
         exact_amendment = legal_attachment_reference(conn, findings)
-        relevant = bool(findings.get("items") or exact_amendment)
+        amendment = bool(claim["role"] == "corrigendum" or findings.get("document_role") == "corrigendum"
+                         or findings.get("amendment") or exact_amendment)
+        # An exact notice can create an individual legal review hold. A retained
+        # file does not settle the notice, its chronology or a purchaser's status.
+        requires_review = requires_review or amendment
+        purchase = claim["role"] in {"boq_document", "boq_line_items"} and bool(findings.get("items"))
+        support = bool(replay and (confirmed or supporting_evidence(claim, findings)))
+        relevant = bool(purchase or exact_amendment or (support and findings.get("destinations")))
         state, outcome, verification = "processed", "successfully_processed", "no_affirmative_change"
         detail = "Structured findings are available on the protected original."
         updated, queued = False, False
-        bound, requeued = link_reviewed_bathinda_support(conn, claim, digest) if official_bytes else (False, False)
+        bound, requeued = link_reviewed_bathinda_support(conn, claim, digest) if (
+            official_bytes and not requires_review and not needs_ocr) else (False, False)
         if parents and not bound and (exact_amendment or not (needs_ocr or requires_review)):
             reliable = {**findings, "items": []} if needs_ocr or requires_review else findings
             updated, queued = associate_findings(conn, claim, digest, reliable, parents, exact_amendment)
@@ -1150,16 +1291,21 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
         elif updated:
             outcome, verification = "tender_updated", "evidence_linked"
             detail = "Matched purchase-line evidence was linked to the existing tender for review."
-        elif not parents or needs_ocr or requires_review or not relevant:
+        elif not parents or needs_ocr or requires_review or not (purchase or support):
             state, outcome, verification = "manual", "requires_manual_review", "unresolved"
             if not parents:
                 detail = "The saved bytes or named tender need a matching official parent before verification."
             elif needs_ocr:
                 detail = "At least one page remains unread after bounded text and OCR processing."
+            elif amendment:
+                detail = "Review this exact notice and its effective dates against the original and later amendments."
             elif requires_review:
                 detail = "Extraction reported incomplete or conflicting information."
             else:
                 detail = "The extraction did not establish a qualifying purchase line. Review the document in context."
+        elif support:
+            outcome, verification = "evidence_recovered", "evidence_linked"
+            detail = "Matched supporting material retained with its official parent. Equipment and legal checks remain separate."
         elif claim["duplicate"]:
             outcome = "previously_processed_duplicate"
         if queued:
@@ -1167,10 +1313,12 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
         conn.execute(text("""
             UPDATE attachment_inspections SET state=:state,outcome=:outcome,detail=:detail,last_error=NULL,http_status=NULL,
                 relevant=:relevant,extraction_state=:extraction,verification_state=:verification,
+                recovery_method=CASE WHEN :paused THEN NULL ELSE recovery_method END,
                 lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
             WHERE id=:id
         """), {**claim, "state": state, "outcome": outcome, "detail": detail, "relevant": relevant,
-               "extraction": "ocr_required" if needs_ocr else "extracted", "verification": verification})
+               "extraction": "ocr_required" if needs_ocr else "extracted", "verification": verification,
+               "paused": bool(recovery and recovery.get("resumable"))})
         measurement(conn, claim, "persist", persistence_started, True, length)
 
 
@@ -1179,9 +1327,10 @@ def recover_protected_pdf(claim, body, findings):
     with database_engine().connect() as conn:
         for version, page_number, checkpoint in conn.execute(text("""
             SELECT parser_version,page_number,checkpoint FROM attachment_page_checkpoints
-            WHERE digest=:digest AND parser_version IN (:version,:previous)
+            WHERE digest=:digest AND parser_version IN (:version,:previous,:archive)
+            ORDER BY (parser_version=:previous)
         """), {"digest": claim["digest"], "version": OCR_RECOVERY_VERSION,
-                "previous": PREVIOUS_OCR_RECOVERY_VERSION}):
+                "previous": PREVIOUS_OCR_RECOVERY_VERSION, "archive": ARCHIVED_OCR_RECOVERY_VERSION}):
             saved = checkpoints if version == OCR_RECOVERY_VERSION else previous_checkpoints
             saved[page_number] = checkpoint
 
@@ -1192,7 +1341,9 @@ def recover_protected_pdf(claim, body, findings):
             conn.execute(text("""
                 INSERT INTO attachment_page_checkpoints(digest,parser_version,page_number,checkpoint)
                 VALUES(:digest,:version,:page,CAST(:values AS jsonb))
-                ON CONFLICT(digest,parser_version,page_number) DO NOTHING
+                ON CONFLICT(digest,parser_version,page_number)
+                DO UPDATE SET checkpoint=excluded.checkpoint,measured_at=clock_timestamp()
+                WHERE attachment_page_checkpoints.checkpoint->>'reason'='ocr_language_data_unavailable'
             """), {"digest": claim["digest"], "version": OCR_RECOVERY_VERSION,
                     "page": page["page_number"], "values": json.dumps(page)})
 
@@ -1231,6 +1382,12 @@ def process_one_attachment():
         return False
     digest = claim["digest"]
     started = monotonic()
+    manual_replay = claim.get("recovery_method") == MANUAL_REPLAY_VERSION
+    if manual_replay and digest is None:
+        with database_engine().begin() as conn:
+            if locked_claim(conn, claim):
+                fail_attachment(conn, claim, FetchError("ORIGINAL_CHECKSUM_FAILED", "The local original is missing."))
+        return True
     if digest is None:
         failed = None
         try:
@@ -1246,8 +1403,8 @@ def process_one_attachment():
         if failed:
             with database_engine().begin() as conn:
                 owned = locked_claim(conn, claim)
-                release_host(conn, claim, failed)
                 if owned:
+                    release_host(conn, claim, failed)
                     measurement(conn, claim, "retrieve", started, False)
                     fail_attachment(conn, claim, failed, retrieval=True)
             return True
@@ -1276,6 +1433,7 @@ def process_one_attachment():
         cached = False
     if claim.get("recovery_method") in {
         OCR_RECOVERY_VERSION, BOQ_RECOVERY_VERSION, ACCESS_RECOVERY_VERSION, WORD_RECOVERY_VERSION, SHEET_RECOVERY_VERSION,
+        MANUAL_REPLAY_VERSION,
     }:
         cached = False
     started = monotonic()
@@ -1283,17 +1441,23 @@ def process_one_attachment():
     recovery = None
     if not cached:
         try:
-            if claim.get("recovery_method") == OCR_RECOVERY_VERSION:
+            if claim["kind"] == "pdf" and (manual_replay or claim.get("recovery_method") == OCR_RECOVERY_VERSION):
                 with measure_job("attachment", claim["id"], claim["host"], claim["attempts"]):
-                    recovery = recover_protected_pdf(claim, body, findings)
-                if not recovery["complete"] and recovery["pages_ocr_attempted"] > 0:
+                    # Use the current parser for native layout and keep recovered
+                    # raster text as separate page-cited review evidence.
+                    native = extract_document(body, "pdf", allow_ocr=False)
+                    if (not manual_replay or findings.get("ocr_recovery_version") or any(
+                            "very little extractable text" in note or note.startswith("OCR was paused")
+                            for note in native.get("notes", []))):
+                        recovery = recover_protected_pdf(claim, body, native)
+                    findings = recovery["findings"] if recovery else native
+                if recovery and not recovery["complete"] and recovery["pages_ocr_attempted"] > 0:
                     with database_engine().begin() as conn:
                         if locked_claim(conn, claim):
                             conn.execute(text("""UPDATE attachment_inspections SET state='queued',lease_token=NULL,
                                 lease_until=NULL,detail='Completed pages saved. Remaining pages are queued.',updated_at=clock_timestamp()
                                 WHERE id=:id"""), claim)
                     return True
-                findings = recovery["findings"]
             elif claim["kind"] in SPREADSHEET_KINDS:
                 findings = recover_protected_spreadsheet(claim, digest, body)
                 coverage = findings.get("sheet_coverage") or {}
@@ -1310,7 +1474,7 @@ def process_one_attachment():
                                     detail='Completed spreadsheet sections saved. Remaining sections are queued.',
                                     updated_at=clock_timestamp()
                                 WHERE id=:id
-                            """), {**claim, "method": SHEET_RECOVERY_VERSION})
+                            """), {**claim, "method": MANUAL_REPLAY_VERSION if manual_replay else SHEET_RECOVERY_VERSION})
                     return True
             else:
                 findings = extract_linked_document(body, claim)

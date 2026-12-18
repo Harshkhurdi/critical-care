@@ -1,14 +1,19 @@
 """Exact official routes and bounded document or source lookups for verification."""
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import json
 from pathlib import PurePosixPath
 import re
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from critical_app.adapters import gem
+from critical_app.adapters.haryana_bps import document_route as bps_document
+from critical_app.adapters.punjab_bfuhs import document_route as bfuhs_document
+from critical_app.adapters.himalayan_institutions import document_route as himalayan_document
 from critical_app.adapters.aiims_jammu import (
-    ADAPTER as JAMMU_ADAPTER, HOST as JAMMU_HOST, PAGES as JAMMU_PAGES,
+    ADAPTER as JAMMU_ADAPTER, DIRECT_JAMMU_AUTOMATION_ENABLED, HOST as JAMMU_HOST, PAGES as JAMMU_PAGES,
     SOURCE as JAMMU_SOURCE, document_route as jammu_document,
 )
 from critical_app.adapters.north_institutions import ADAPTERS as NORTH_INSTITUTION_ADAPTERS, document_route as north_document
@@ -23,6 +28,8 @@ from critical_app.adapters.hll import (
     HOST as HLL_HOST,
     LISTING as HLL_LISTING,
     HLLAdapter,
+    current_page as hll_page,
+    current_position as hll_position,
     enrich_notice as enrich_hll_notice,
     first_party_url as hll_file_url,
 )
@@ -52,10 +59,11 @@ INSTITUTION_LISTINGS = {
     "hll_listing": "hll",
     "jammu_listing": JAMMU_SOURCE,
 }
-AUTOMATIC_SOURCES = (
+AUTOMATIC_SOURCES = tuple(source for source in (
+    "bps-gmc", "bfuhs", "rpgmc-tanda", "hnbumu",
     "gem", "gem-global", JAMMU_SOURCE, HITES_SOURCE, *NORTH_INSTITUTION_ADAPTERS, *INSTITUTION_LISTINGS.values(), UHSR_SOURCE, IGMC_SOURCE, CHAMBA_SOURCE, SHKM_SOURCE,
     JKMSCL_SOURCE, KCGMC_SOURCE, ICMR, PATIALA, NHM,
-)
+) if source != JAMMU_SOURCE or DIRECT_JAMMU_AUTOMATION_ENABLED)
 MIME = {"pdf": "application/pdf", "html": "text/html", "htm": "text/html", "csv": "text/csv",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "xls": "application/vnd.ms-excel"}
@@ -69,9 +77,11 @@ def document_route(value):
         if url.scheme != "https":
             return None
         if url.netloc == JAMMU_HOST:
-            return jammu_document(value)
+            return jammu_document(value) if DIRECT_JAMMU_AUTOMATION_ENABLED else None
         if kcgmc_viewer_id(value):
             return value, "pdf"
+        if route := bps_document(value) or bfuhs_document(value) or himalayan_document(value):
+            return route
         if route := hites_document(value) or north_document(value):
             return route
         if url.netloc == UPLOAD_HOST:
@@ -203,8 +213,121 @@ def _merge_hll_supplementals(primary, supplementals):
     primary["unreviewed_related_count"] = unreviewed
 
 
+@dataclass(frozen=True)
+class HLLListingProgress:
+    continuation: dict | None = None
+    result: tuple[list[dict], str] | None = None
+
+
+HLL_MAX_LOOKUP_PAGES = 128
+HLL_MAX_LOOKUP_MATCHES = 32
+HLL_MAX_CHECKPOINT_BYTES = 256_000
+HLL_MAX_SNAPSHOT_AGE = timedelta(minutes=10)
+
+
+def _hll_checkpoint(state, url, reference, *, allow_expired=False):
+    error = FetchError("LISTING_UNCONFIRMED", "The bounded HLL listing lookup could not be completed.")
+    if (not isinstance(state, dict) or state.keys() != {
+        "version", "url", "reference", "started_at", "page", "detail", "fingerprints", "matches",
+    } or state["version"] != 1 or (state["url"], state["reference"]) != (url, reference)):
+        raise error
+    try:
+        started_at = datetime.fromisoformat(state["started_at"])
+    except (TypeError, ValueError) as exc:
+        raise error from exc
+    if started_at.utcoffset() != timedelta(0):
+        raise error
+    age = datetime.now(timezone.utc) - started_at
+    if age < timedelta(0) or (not allow_expired and age > HLL_MAX_SNAPSHOT_AGE):
+        raise FetchError("RESULT_SET_CHANGED", "The HLL register snapshot expired. Start a new verification lookup.")
+    page, detail, fingerprints, matches = (state[f] for f in ("page", "detail", "fingerprints", "matches"))
+    if (not isinstance(matches, list) or len(matches) > HLL_MAX_LOOKUP_MATCHES
+            or not isinstance(fingerprints, list) or len(fingerprints) > HLL_MAX_LOOKUP_PAGES + HLL_MAX_LOOKUP_MATCHES
+            or any(not isinstance(digest, str) or len(digest) != 64 for digest in fingerprints)
+            or type(detail) is not int or not 0 <= detail <= len(matches)
+            or page is not None and (type(page) is not int or not 1 <= page <= HLL_MAX_LOOKUP_PAGES
+                                     or detail or len(fingerprints) != page - 1)
+            or page is None and not fingerprints):
+        raise error
+    urls = set()
+    for notice in matches:
+        if (not isinstance(notice, dict)
+                or any(not isinstance(notice.get(f), str) for f in ("notice_url", "listing_title", "institution_reference"))
+                or any(notice.get(f) is not None and not isinstance(notice[f], str) for f in ("reference", "url"))
+                or not hll_file_url(notice["notice_url"], "/tender/view/reference/")
+                or not _hll_reference_matches(notice, reference) or notice["notice_url"] in urls):
+            raise error
+        urls.add(notice["notice_url"])
+    try:
+        size = len(json.dumps(state, ensure_ascii=True, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise error from exc
+    if size > HLL_MAX_CHECKPOINT_BYTES:
+        raise error
+
+
+def hll_lookup_unit(url, reference, continuation=None, *, allow_expired=False):
+    """Identify the next validated GET. Recovery may identify an expired checkpoint for hold reporting."""
+    if not hll_position(url) or not isinstance(reference, str) or not 1 <= len(reference) <= 512:
+        raise FetchError("UNSUPPORTED_ROUTE", "This source has no reviewed status or amendment lookup.")
+    if continuation is None:
+        return hll_page(1).key, HLL_LISTING
+    _hll_checkpoint(continuation, url, reference.upper(), allow_expired=allow_expired)
+    if continuation["page"] is not None:
+        page = hll_page(continuation["page"])
+        return page.key, page.url
+    if continuation["detail"] < len(continuation["matches"]):
+        next_url = continuation["matches"][continuation["detail"]]["notice_url"]
+        return "detail:" + next_url.rsplit("/", 1)[1], next_url
+    raise FetchError("LISTING_UNCONFIRMED", "The saved HLL listing lookup has no remaining operation.")
+
+
+def advance_hll_listing(url, reference, continuation=None):
+    """Advance an exact HLL reference by one reviewed register page or detail."""
+    hll_lookup_unit(url, reference, continuation)
+    expected = reference.upper()
+    if continuation is None:
+        state = {"version": 1, "url": url, "reference": expected, "page": 1, "detail": 0,
+                 "started_at": datetime.now(timezone.utc).isoformat(),
+                 "fingerprints": [], "matches": []}
+    else:
+        state = {**continuation, "fingerprints": list(continuation["fingerprints"]),
+                 "matches": [dict(notice) for notice in continuation["matches"]]}
+    matches, fingerprints = state["matches"], state["fingerprints"]
+    if state["page"] is not None:
+        page = hll_page(state["page"])
+        fetched = HLLAdapter().fetch_register_page(page)
+        next_page = hll_page(state["page"] + 1)
+        if fetched.page != page or fetched.followups not in ((), (next_page,)):
+            raise FetchError("PARSE_ERROR", "HLL's register returned a different pagination checkpoint.")
+        state["page"] = state["page"] + 1 if fetched.followups else None
+        fingerprints.append(fetched.content_fingerprint)
+        matches.extend(dict(notice) for notice in fetched.data if _hll_reference_matches(notice, expected))
+    elif state["detail"] < len(matches):
+        notice = matches[state["detail"]]
+        extra = _enrich_hll_notice(notice)
+        if extra:
+            fingerprints.append(extra)
+        state["detail"] += 1
+    _hll_checkpoint(state, url, expected)
+    if state["page"] is not None:
+        return HLLListingProgress(continuation=state)
+    primaries = [notice for notice in matches if notice.get("kind") != "supplemental"]
+    if len(primaries) > 1:
+        raise FetchError("LISTING_UNCONFIRMED", "Multiple HLL primary notices name the exact reference.")
+    if state["detail"] < len(matches):
+        return HLLListingProgress(continuation=state)
+    if primaries:
+        _normalize_hll_notice(primaries[0])
+        _merge_hll_supplementals(primaries[0], [notice for notice in matches if notice.get("kind") == "supplemental"])
+    digest = fingerprints[0] if len(fingerprints) == 1 else stable_hash(*fingerprints)
+    return HLLListingProgress(result=(primaries, digest))
+
+
 def fetch_listing(kind, url, reference):
     if kind == "jammu_listing" and url in JAMMU_LISTINGS:
+        if not DIRECT_JAMMU_AUTOMATION_ENABLED:
+            raise FetchError("USER_DISABLED", "Direct AIIMS Jammu retrieval is disabled. Use an independently permitted issuer route.")
         page = JAMMU_ADAPTER.fetch(JAMMU_LISTINGS[url])
         return page.data, page.content_fingerprint
     if kind == "bilaspur_listing" and url in BILASPUR_LISTINGS:
@@ -213,33 +336,11 @@ def fetch_listing(kind, url, reference):
     if kind == "rishikesh_listing" and url in RISHIKESH_LISTINGS:
         page = RishikeshAdapter().fetch(RISHIKESH_LISTINGS[url])
         return page.data, page.content_fingerprint
-    if kind == "hll_listing" and url in HLL_LISTINGS:
-        adapter = HLLAdapter()
-        expected = (reference or "").upper()
-        notices = []
-        fingerprints = []
-        for page in adapter.plan_deep():
-            fetched = adapter.fetch(page)
-            fingerprints.append(fetched.content_fingerprint)
-            notices.extend(fetched.data)
-            if expected and any(
-                n.get("kind") != "supplemental" and _hll_reference_matches(n, expected)
-                for n in fetched.data
-            ):
-                break
-        matched = [n for n in notices if _hll_reference_matches(n, expected)] if expected else []
-        for notice in matched:
-            extra = _enrich_hll_notice(notice)
-            if extra:
-                fingerprints.append(extra)
-        for notice in notices:
-            _normalize_hll_notice(notice)
-        primaries = [n for n in matched if n.get("kind") != "supplemental"]
-        supplementals = [n for n in matched if n.get("kind") == "supplemental"]
-        if len(primaries) == 1 and supplementals:
-            _merge_hll_supplementals(primaries[0], supplementals)
-        digest = fingerprints[0] if len(fingerprints) == 1 else stable_hash(*fingerprints)
-        return [n for n in notices if n.get("kind") != "supplemental"], digest
+    if kind == "hll_listing" and hll_position(url):
+        progress = advance_hll_listing(url, reference)
+        while progress.continuation is not None:
+            progress = advance_hll_listing(url, reference, progress.continuation)
+        return progress.result
     if kind == "gem_status" and gem.BID_NUMBER.fullmatch(reference) and url == gem.LISTING:
         check_robots(gem.LISTING, gem.ROBOTS)
         check_robots(gem.SEARCH, gem.ROBOTS)

@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from critical_app.processing_metrics import measure
 
 from . import public_http
+from .jk_chd_buyers import REGIONAL_BUYERS as JK_CHD_BUYERS
 from .listings import ListingAdapter, matches_for, stable_hash
 from .public_http import (
     HTML_LIMIT, RESPONSE_TIMEOUT, SOCKET_TIMEOUT, TLS_CONTEXT, USER_AGENT, NoRedirect, access_error,
@@ -71,6 +72,35 @@ SCOPE = (
     "medical buyer and consignee city searches. A matching search alone does not verify delivery or legal status."
 )
 HEALTH_MINISTRY = "Ministry of Health and Family Welfare"
+REGIONAL_GEM_STATES = {
+    "punjab": "PUNJAB", "chandigarh": "CHANDIGARH", "himachal-pradesh": "HIMACHAL PRADESH",
+    "jammu-and-kashmir": "JAMMU & KASHMIR", "haryana": "HARYANA", "uttarakhand": "UTTARAKHAND",
+}
+REGIONS_BY_GEM_STATE = {state: region for region, state in REGIONAL_GEM_STATES.items()}
+ESIC_MINISTRY = "Ministry of Labour and Employment"
+ESIC_REGIONS = ("punjab", "chandigarh", "haryana")
+ESIC_INSTITUTIONS = "ESIC branches in Punjab, Chandigarh and Haryana, including Ludhiana and Faridabad"
+
+EQUIPMENT_SCOPES = {
+    "icu-ventilators-v2": "ICU ventilators",
+    "syringe-pumps": "Syringe pumps",
+    "volumetric-pumps": "Volumetric infusion pumps",
+    "defibrillators": "Defibrillators",
+    "aed": "Automated external defibrillators",
+    "multipara-high-end": "High-end multiparameter monitors",
+    "multipara-low-end": "Multiparameter monitors",
+    "patient-monitors": "Patient monitors",
+    "c-arm-v2": "C-arm systems",
+    "mobile-c-arm": "Mobile C-arm systems",
+    "boq-defibrillator": "Defibrillators",
+    "boq-aed-hs1": "Philips Heart Start HS1 automated external defibrillators",
+    "cardiac-monitor-with-defibrillator": "Cardiac monitors with defibrillators",
+    "defibrillator-cpr-pacing": "Defibrillators with CPR and pacing",
+    "multipara-high-end-v2": "High-end multiparameter monitors",
+    "multipara-high-end-legacy": "High-end multiparameter monitors",
+    "multipara-low-end-legacy": "Multiparameter monitors",
+    "central-monitoring-station": "Central patient monitoring stations",
+}
 
 
 @dataclass(frozen=True)
@@ -81,6 +111,36 @@ class RegionalQuery:
     parent: str = ""
     # Fixed adjacent closing windows, measured in days from the run's IST start date.
     windows: tuple[int, ...] = (30,)
+    reviewed_regions: tuple[str, ...] = ()
+    institution_context: str | None = None
+
+    @property
+    def applicable_regions(self) -> tuple[str, ...]:
+        if self.form in {"buyer-state", "consignee"}:
+            return (REGIONS_BY_GEM_STATE[self.parent],)
+        return self.reviewed_regions
+
+    def preview(self):
+        if self.form in {"ministry", "buyer-state"}:
+            limit = "Exact GeM buyer option. Returns all listed goods and services from that buyer search. The buyer does not establish delivery."
+        elif self.form == "consignee":
+            limit = "State and city search only. It does not specify an institution, an equipment line, or a contractual destination."
+        else:
+            limit = "Nationwide equipment discovery. Inspect the original for contractual delivery and equipment scope."
+        return {
+            "key": self.key,
+            "form": self.form,
+            "applicable_regions": self.applicable_regions,
+            "institution": self.institution_context or (self.value if self.form in {"ministry", "buyer-state"} else None),
+            "parent_organization": self.parent if self.form == "ministry" else None,
+            "buyer_scope": self.value if self.form in {"ministry", "buyer-state"} else None,
+            "buyer_state": self.parent if self.form == "buyer-state" else None,
+            "consignee_scope": f"{self.parent} / {self.value}" if self.form == "consignee" else None,
+            "equipment_scope": EQUIPMENT_SCOPES.get(self.key, "All tracked equipment families screened from results"),
+            "publication_route": ADVANCED,
+            "search_limitations": limit,
+            "exact_value": self.value,
+        }
 
 
 # Append new entries to preserve the checkpoint numbering of existing runs.
@@ -89,7 +149,8 @@ class RegionalQuery:
 CONSIGNEE_WINDOWS = (3, 4, 7, 7, 9)
 REGIONAL_QUERIES = (
     RegionalQuery("icu-ventilators-v2", "category", "home_medi_resp_posi_ic30503835"),
-    RegionalQuery("pgimer-chandigarh", "ministry", "Post Graduate Institute of Medical Education and Research Chandigarh", HEALTH_MINISTRY),
+    RegionalQuery("pgimer-chandigarh", "ministry", "Post Graduate Institute of Medical Education and Research Chandigarh", HEALTH_MINISTRY,
+                  reviewed_regions=("punjab", "chandigarh"), institution_context="PGIMER Chandigarh and its Sangrur satellite"),
     RegionalQuery("samba", "consignee", "Samba", "JAMMU & KASHMIR", CONSIGNEE_WINDOWS),
     RegionalQuery("punjab-health-systems", "buyer-state", "PUNJAB HEALTH SYSTEMS CORPORATION", "PUNJAB"),
     RegionalQuery("gmch-chandigarh", "buyer-state", "Government Medical College and Hospital", "CHANDIGARH"),
@@ -129,10 +190,14 @@ REGIONAL_QUERIES = (
     RegionalQuery("hll-lifecare", "ministry", "HLL Lifecare Limited", HEALTH_MINISTRY),
     RegionalQuery("hites", "ministry", "HLL INFRA TECH SERVICES Limited", HEALTH_MINISTRY),
     RegionalQuery("icmr", "ministry", "Indian Council of Medical Research (ICMR)", HEALTH_MINISTRY),
-    RegionalQuery("tata-memorial-centre", "ministry", "Tata Memorial Centre", "Department of Atomic Energy"),
-    RegionalQuery("esic", "ministry", "Employees State Insurance Corporation", "Ministry of Labour and Employment"),
-    RegionalQuery("esic-alternate", "ministry", "Employees State Insurance Corporation (ESIC)", "Ministry of Labour and Employment"),
-    RegionalQuery("bbmb", "ministry", "BHAKRA BEAS MANAGEMENT BOARD", "Ministry of Power"),
+    RegionalQuery("tata-memorial-centre", "ministry", "Tata Memorial Centre", "Department of Atomic Energy",
+                  reviewed_regions=("punjab",), institution_context="Tata Memorial Centre and its Mullanpur and Sangrur units"),
+    RegionalQuery("esic", "ministry", "Employees State Insurance Corporation", ESIC_MINISTRY,
+                  reviewed_regions=ESIC_REGIONS, institution_context=ESIC_INSTITUTIONS),
+    RegionalQuery("esic-alternate", "ministry", "Employees State Insurance Corporation (ESIC)", ESIC_MINISTRY,
+                  reviewed_regions=ESIC_REGIONS, institution_context=ESIC_INSTITUTIONS),
+    RegionalQuery("bbmb", "ministry", "BHAKRA BEAS MANAGEMENT BOARD", "Ministry of Power",
+                  reviewed_regions=("punjab",), institution_context="Bhakra Beas Management Board, including BBMB Hospital Nangal"),
     RegionalQuery("gmc-jammu-and-associated-hospitals", "buyer-state", "Government Medical College and Associated Hospitals ", "JAMMU & KASHMIR"),
     RegionalQuery("skims", "buyer-state", "Sher-i-Kashmir Institute of Medical Sciences Srinagar", "JAMMU & KASHMIR"),
     RegionalQuery("mohali", "consignee", "Mohali", "PUNJAB", CONSIGNEE_WINDOWS),
@@ -153,6 +218,11 @@ REGIONAL_QUERIES = (
     RegionalQuery("kangra", "consignee", "KANGRA", "HIMACHAL PRADESH", CONSIGNEE_WINDOWS),
     RegionalQuery("shimla", "consignee", "SHIMLA", "HIMACHAL PRADESH", CONSIGNEE_WINDOWS),
     RegionalQuery("pauri-garhwal", "consignee", "Pauri Garhwal", "UTTARAKHAND", CONSIGNEE_WINDOWS),
+    *(RegionalQuery(*entry) for entry in JK_CHD_BUYERS),
+    RegionalQuery("udham-singh-nagar", "consignee", "UDHAM SINGH NAGAR", "UTTARAKHAND", CONSIGNEE_WINDOWS),
+    RegionalQuery("udam-singh-nagar", "consignee", "Udam Singh Nagar", "UTTARAKHAND", CONSIGNEE_WINDOWS),
+    *(RegionalQuery(district.lower(), "consignee", district, "HIMACHAL PRADESH", CONSIGNEE_WINDOWS)
+      for district in ("CHAMBA", "HAMIRPUR", "MANDI", "KULLU", "SIRMAUR")),
 )
 REGIONAL_BY_KEY = {query.key: (index, query) for index, query in enumerate(REGIONAL_QUERIES, 1)}
 BID_NUMBER = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}")

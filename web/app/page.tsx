@@ -22,8 +22,16 @@ import { VerificationJobs } from "./verification-jobs";
 import { TenderLifecycle, TenderReasons, TenderStatusTabs, defaultTenderSelection, readTenderSelection, tenderHref, tenderScopeLabel, verificationLabel, type TenderCounts, type TenderSelection } from "./tender-visibility";
 
 type Check = { name: string; status: string; detail: string };
-type Health = { status: "ready" | "degraded"; checks: Check[] };
-type Dimension = { key: string; label: string; active?: number | null; candidates?: number | null; confirmed?: number | null };
+type Health = {
+  status: "ready" | "degraded"; checks: Check[]; data_available?: boolean;
+  worker_readiness?: "ready" | "unavailable"; scanning_readiness?: "ready" | "partial" | "unavailable";
+  scheduler_ready?: boolean; scheduler_enabled?: boolean;
+  source_access?: { registered: number; implemented: number; held_hosts: number; held_routes?: number; early_availability_known: boolean };
+};
+type Dimension = {
+  key: string; label: string; active?: number | null; candidates?: number | null;
+  confirmed?: number | null; target_region_confirmed?: number | null;
+};
 type Tender = {
   key?: string; id: string; title: string; source: string; published: string | null; deadline: string | null;
   url: string | null; region: string | null; category: string | null; status: string;
@@ -33,6 +41,9 @@ type Tender = {
   submission_opens_at?: string | null; submission_closes_at?: string | null;
   submission_window_checked_at?: string | null; submission_window_url?: string | null;
   procurement_stage?: string | null;
+  effective_procurement_status?: string; evaluated_at?: string; snapshot_token?: string;
+  official_status?: string; official_status_observed_at?: string | null;
+  status_freshness?: string; legal_holds?: string[]; recorded_region?: string | null;
   gte_reported_closing?: string | null;
   original_closing_under_review?: string | null;
   review_under?: string | null;
@@ -41,6 +52,7 @@ type Tender = {
   target_region_confirmed?: boolean;
   candidate_category_keys?: string[]; confirmed_category_keys?: string[]; region_keys?: string[];
   verified_equipment_regions?: Record<string, string[]>;
+  regional_quantities?: { category_key: string; item: string; unit: string | null; by_region: Record<string, number> }[];
   material_review?: boolean; closing_24h?: boolean; closing_3?: boolean; closing_7?: boolean; closing_14?: boolean;
 };
 type Counts = Partial<Record<"active" | "closing_24h" | "closing_3" | "closing_7" | "closing_14" | "review" |
@@ -112,14 +124,16 @@ function formattedDate(value?: string | null) {
 }
 
 function deadlineDate(tender: Tender) {
+  if (tender.deadline_verification === "conflicting") return null;
   if (tender.deadline_date) return tender.deadline_date;
-  if (!tender.deadline) return null;
-  const date = new Date(tender.deadline);
+  const close = tender.deadline ?? (tender.deadline_verification === "published_window" ? tender.submission_closes_at : null);
+  if (!close) return null;
+  const date = new Date(close);
   return Number.isNaN(date.getTime()) ? null : dateKeyFormat.format(date);
 }
 
 function displayedDeadline(tender: Tender) {
-  if (tender.original_closing_under_review || tender.gte_reported_closing && tender.deadline_verification === "conflicting") return "Closing time under review";
+  if (tender.deadline_verification === "conflicting") return "Closing time under review";
   if (tender.deadline) {
     const date = new Date(tender.deadline);
     return Number.isNaN(date.getTime()) ? tender.deadline : `${deadlineFormat.format(date)} IST`;
@@ -145,9 +159,10 @@ function deadlineNote(tender: Tender) {
 }
 
 function daysRemaining(tender: Tender) {
+  if (tender.effective_procurement_status && !["verified_active", "likely_active", "published_upcoming", "verified_upcoming"].includes(tender.effective_procurement_status)) return "—";
   const date = deadlineDate(tender);
-  if (!date) return "—";
-  const days = Math.round((Date.parse(date) - Date.parse(dateKeyFormat.format(new Date()))) / 86_400_000);
+  if (!date || !tender.evaluated_at) return "—";
+  const days = Math.round((Date.parse(date) - Date.parse(dateKeyFormat.format(new Date(tender.evaluated_at)))) / 86_400_000);
   return Number.isNaN(days) ? "—" : String(days);
 }
 
@@ -196,11 +211,11 @@ function Breakdown({ title, subtitle, rows, icon, destination, rowHref }: {
 function EquipmentBreakdown({ rows }: { rows: (Dimension & { icon: LucideIcon })[] }) {
   return <Panel title="Equipment groups" action={<TextLink to="tenders">View tenders</TextLink>}>
     <ul className="breakdown equipment-visibility">
-      {rows.map(({ key, label, icon: Icon, candidates, confirmed }) => <li key={key}>
+      {rows.map(({ key, label, icon: Icon, candidates, confirmed, target_region_confirmed }) => <li key={key}>
         <span className="row-icon"><Icon size={17} strokeWidth={1.65} aria-hidden /></span>
         <span className="dimension-label">{label}</span>
         <div className="equipment-visibility-counts">
-          {([["Candidates", candidates, undefined], ["Confirmed", confirmed, "confirmed"]] as const).map(([countLabel, value, scope]) =>
+          {([["Candidates", candidates, undefined], ["Confirmed", confirmed, "confirmed"], ["Target delivery", target_region_confirmed, "target_region_confirmed"]] as const).map(([countLabel, value, scope]) =>
             value == null ? <span key={countLabel} aria-label={`${label} ${countLabel.toLowerCase()} count unavailable`}><strong>—</strong><small>{countLabel}</small></span> :
             <a key={countLabel} href={tenderHref({ bucket: "discovered", category: key, scope })} aria-label={`${label}, ${count(value)} ${countLabel === "Candidates" && value === 1 ? "candidate" : countLabel.toLowerCase()}`}><strong>{count(value)}</strong><small>{countLabel}</small></a>,
           )}
@@ -233,12 +248,18 @@ function SourceList({ sources }: { sources: Source[] }) {
 }
 
 function SystemChecks({ health }: { health: Health | null }) {
-  if (!health?.checks.length) {
+  if (!health || (!health.checks.length && !health.worker_readiness)) {
     return <Empty icon={ShieldCheck} title="Readiness checks unavailable">Start the local application and select Refresh to check its services.</Empty>;
   }
 
   return (
     <ul className="checks">
+      {health.scanning_readiness ? <li>
+        <div><strong>Scanning</strong><p>{health.source_access?.early_availability_known ?
+          `${count(health.source_access.implemented)} of ${count(health.source_access.registered)} sources implemented · ${count(health.source_access.held_hosts)} hosts on hold${health.source_access.held_routes == null ? "" : ` · ${count(health.source_access.held_routes)} routes on hold`}` :
+          "Source availability has not been measured."}</p></div>
+        <Badge tone={health.scanning_readiness === "ready" ? "ok" : "warn"}>{labelOf(health.scanning_readiness)}</Badge>
+      </li> : null}
       {health.checks.map((check) => (
         <li key={check.name}>
           <div><strong>{labelOf(check.name)}</strong><p>{check.detail}</p></div>
@@ -247,12 +268,6 @@ function SystemChecks({ health }: { health: Health | null }) {
       ))}
     </ul>
   );
-}
-
-function quoteCsv(value: string | number | null | undefined) {
-  const text = value == null ? "" : String(value);
-  const safe = /^[\s]*[=+@-]/.test(text) ? `'${text}` : text;
-  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 function downloadTenderExport(blob: Blob, filename: string) {
@@ -264,17 +279,21 @@ function downloadTenderExport(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportCsv(rows: Tender[]) {
-  const fields = [
-    ["Tender title", "Equipment category", "Tender ID or listing reference", "Buyer", "Institution", "Region", "Quantity", "Publication date", "Effective deadline", "Verification status", "Source", "Last checked", "Official URL", "Reference type", "Title source", "GTE listing closing time", "Document closing time under review"],
-    ...rows.map((tender) => [tender.title, tender.category, tender.id, tender.buyer, tender.institution, tender.region, tender.quantity, tender.published, tender.deadline ?? tender.deadline_date, tender.status, tender.source, tender.checked, tender.url, tenderIsListingOnly(tender) ? "Listing reference" : "Tender ID", tender.synthesized_title ? "Generated summary" : "", tender.gte_reported_closing, tender.original_closing_under_review]),
-  ];
-  const csv = fields.map((row) => row.map(quoteCsv).join(",")).join("\r\n");
-  downloadTenderExport(new Blob([csv], { type: "text/csv;charset=utf-8" }), "criticalcare-tenders.csv");
+function deliveryLabels(tender: Tender, categories: Dimension[], regions: Dimension[]) {
+  return Object.entries(tender.verified_equipment_regions ?? {}).flatMap(([categoryKey, destinations]) => {
+    const equipment = categories.find((category) => category.key === categoryKey)?.label ?? labelOf(categoryKey);
+    return destinations.map((key) => {
+      const region = regions.find((entry) => entry.key === key)?.label ?? labelOf(key);
+      const lines = tender.regional_quantities?.filter((line) =>
+        line.category_key === categoryKey && line.by_region[key] != null) ?? [];
+      const quantities = lines.map((line) => `${line.by_region[key]} ${line.unit ?? ""}`.trim());
+      return `${equipment} → ${region}${quantities.length ? ` (${quantities.join(", ")})` : ""}`;
+    });
+  });
 }
 
-function TenderDetails({ tender, regions, onClose, onChanged, onOpenPrimary }: {
-  tender: Tender; regions: Dimension[]; onClose: () => void; onChanged: () => void; onOpenPrimary?: () => void;
+function TenderDetails({ tender, categories, regions, onClose, onChanged, onOpenPrimary }: {
+  tender: Tender; categories: Dimension[]; regions: Dimension[]; onClose: () => void; onChanged: () => void; onOpenPrimary?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -282,9 +301,18 @@ function TenderDetails({ tender, regions, onClose, onChanged, onOpenPrimary }: {
   const submissionSource = safeSource(tender.submission_window_url ?? null);
   const details = [
     [tenderIsListingOnly(tender) ? "Provisional listing reference" : "Tender ID", tender.id], ["Equipment", tender.category], ["Buyer", tender.buyer],
-    ["Institution", tender.institution], ["Region", tender.region ?? "Region unverified"], ["Quantity", tender.quantity ?? "Quantity unknown"],
+    ["Institution", tender.institution], ["Equipment delivery", deliveryLabels(tender, categories, regions).join(" · ") || "Region unverified"],
+    ...(tender.recorded_region && tender.recorded_region !== tender.region ? [["Recorded regions for all items", tender.recorded_region]] : []),
+    ["Total quantity", tender.quantity ?? "Quantity unknown"],
     ["Published", tender.published ? formattedDate(tender.published) : "Publication date unknown"], ["Deadline", displayedDeadline(tender)],
-    ...(tender.procurement_stage ? [["Procurement stage", tender.procurement_stage]] : []),
+    ...(tender.effective_procurement_status ? [["Procurement status", labelOf(tender.effective_procurement_status)]] : []),
+    ...(tender.procurement_stage && tender.procurement_stage !== labelOf(tender.effective_procurement_status ?? "") ? [["Procurement stage", tender.procurement_stage]] : []),
+    ["Verification status", tenderStatus(tender.status)],
+    ["Last observed official status", tender.official_status ? labelOf(tender.official_status) : null],
+    ["Official status observed", tender.official_status_observed_at ? submissionTime(tender.official_status_observed_at) : null],
+    ["Status freshness", tender.status_freshness ? labelOf(tender.status_freshness) : null],
+    ["Legal holds", tender.legal_holds ? tender.legal_holds.map(labelOf).join(", ") || "None recorded" : null],
+    ["Evaluated at", tender.evaluated_at ? submissionTime(tender.evaluated_at) : null],
     ...(tender.gte_reported_closing ? [["GTE listing closing time", tender.gte_reported_closing]] : []),
     ...(tender.original_closing_under_review ? [["Document closing under review",
       /^\d{4}-\d{2}-\d{2}$/.test(tender.original_closing_under_review)
@@ -303,7 +331,7 @@ function TenderDetails({ tender, regions, onClose, onChanged, onOpenPrimary }: {
   return (
     <dialog ref={dialog} className="tender-dialog" onCancel={onClose} aria-labelledby="tender-detail-title">
       <header><h2 id="tender-detail-title">{tender.title}</h2><button className="icon-button" type="button" aria-label="Close tender details" onClick={onClose}><X size={19} /></button></header>
-      <TenderLifecycle buckets={tender.buckets} />
+      <TenderLifecycle buckets={tender.buckets} effective={tender.effective_procurement_status} />
       {tender.synthesized_title ? <p className="tender-context">Short label generated from the official listing.</p> : null}
       {deadlineNote(tender) ? <p className="tender-context">{deadlineNote(tender)}</p> : null}
       <dl>{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "Unknown"}</dd></div>)}</dl>
@@ -329,32 +357,35 @@ const pageSize = 12;
 const tableFields = [
   ["title", "Tender title"], ["category", "Equipment"], ["id", "ID / listing reference"], ["buyer", "Buyer"],
   ["institution", "Institution"], ["region", "Region"], ["quantity", "Total quantity"], ["published", "Published"],
-  ["deadline", "Deadline"], ["remaining", "Days left"], ["status", "Verification"], ["source", "Source"], ["checked", "Last checked"],
+  ["deadline", "Deadline"], ["remaining", "Days left"], ["effective_procurement_status", "Procurement status"],
+  ["status", "Verification"], ["source", "Source"], ["checked", "Last checked"],
 ] as const;
 type TableSort = (typeof tableFields)[number][0];
 const tenderFilterSelects = [
   ["region", "Region"], ["source", "Source"], ["buyer", "Buyer"],
-  ["institution", "Institution"], ["status", "Verification status"],
+  ["institution", "Institution"], ["effective_procurement_status", "Procurement status"], ["status", "Verification status"],
 ] as const;
 type TenderFilters = {
   query: string; exactReference: boolean; categories: string[];
-  region: string; source: string; buyer: string; institution: string; status: string;
+  region: string; source: string; buyer: string; institution: string; status: string; effective_procurement_status: string;
   deadlineFrom: string; deadlineTo: string;
 };
 type TenderSort = { key: TableSort; reverse: boolean };
 type SavedTenderView = { name: string; filters: TenderFilters; sort: TenderSort; tenderHash?: string };
 const defaultFilters: TenderFilters = {
   query: "", exactReference: false, categories: [], region: "", source: "",
-  buyer: "", institution: "", status: "", deadlineFrom: "", deadlineTo: "",
+  buyer: "", institution: "", status: "", effective_procurement_status: "", deadlineFrom: "", deadlineTo: "",
 };
 const defaultSort: TenderSort = { key: "deadline", reverse: false };
-const excelRowLimit = 10_000;
+const exportRowLimit = 10_000;
 
 function savedViewsFromStorage(key: string): SavedTenderView[] {
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     if (!Array.isArray(saved)) return [];
-    return saved.filter((entry) => typeof entry?.name === "string" && entry.name &&
+    return saved.map((entry) => entry?.filters ? {
+      ...entry, filters: { effective_procurement_status: "", ...entry.filters },
+    } : entry).filter((entry) => typeof entry?.name === "string" && entry.name &&
       (entry.tenderHash === undefined || typeof entry.tenderHash === "string") &&
       entry.filters && Object.entries(defaultFilters).every(([field, initial]) =>
         Array.isArray(initial) ? Array.isArray(entry.filters[field]) && entry.filters[field].every((value: unknown) => typeof value === "string") :
@@ -396,12 +427,10 @@ type RegisterState = "loading" | "unavailable" | "stale" | "ready";
 function selectionMatches(tender: Tender, selection: TenderSelection) {
   if (!tender.buckets.includes(selection.bucket)) return false;
   const { category, region, scope } = selection;
-  if ((selection.bucket === "verified_active" || scope === "target_region_confirmed") && tender.verified_equipment_regions) {
-    const links = tender.verified_equipment_regions;
-    if (category && !(category in links)) return false;
-    if (region && !(category ? links[category] : Object.values(links).flat()).includes(region)) return false;
+  if (region || selection.bucket === "verified_active" || selection.bucket === "verified_upcoming" || scope === "target_region_confirmed") {
+    if (!Object.entries(tender.verified_equipment_regions ?? {}).some(([key, destinations]) =>
+      (!category || key === category) && (region ? destinations.includes(region) : destinations.length > 0))) return false;
   } else {
-    if (region && !tender.region_keys?.includes(region)) return false;
     if (category && !(scope === "confirmed" ? tender.confirmed_category_keys : tender.candidate_category_keys)?.includes(category)) return false;
   }
   if (scope === "confirmed") return Boolean(tender.confirmed_relevant);
@@ -465,7 +494,7 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
   const [viewName, setViewName] = useState("");
   const [selectedView, setSelectedView] = useState("");
   const [viewMessage, setViewMessage] = useState("");
-  const [excelLoading, setExcelLoading] = useState(false);
+  const [exporting, setExporting] = useState<"csv" | "xlsx" | null>(null);
   const [exportError, setExportError] = useState("");
   const storageKey = reviewOnly ? "criticalcare-review-views-v1" : "criticalcare-tender-views-v1";
   useEffect(() => { setViews(savedViewsFromStorage(storageKey)); }, [storageKey]);
@@ -492,7 +521,16 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
   const filtered = selectedTenders.filter((tender) => {
     if (filters.exactReference && search && tender.id.toLowerCase() !== search) return false;
     if (filters.categories.length && !splitValues(tender.category).some((value) => filters.categories.includes(value))) return false;
-    if (filters.region && !splitValues(tender.region).includes(filters.region)) return false;
+    const requiresDelivery = filters.region || selection.region || selection.scope === "target_region_confirmed" ||
+      selection.bucket === "verified_active" || selection.bucket === "verified_upcoming";
+    if (requiresDelivery && !Object.entries(tender.verified_equipment_regions ?? {}).some(([key, destinations]) => {
+      const category = categories.find((entry) => entry.key === key);
+      if (selection.category && selection.category !== key) return false;
+      if (filters.categories.length && (!category || !filters.categories.includes(category.label))) return false;
+      return destinations.some((regionKey) =>
+        (!selection.region || selection.region === regionKey) &&
+        (!filters.region || regions.some((entry) => entry.key === regionKey && entry.label === filters.region)));
+    })) return false;
     if (tenderFilterSelects.some(([key]) => key !== "region" && filters[key] && filters[key] !== tender[key])) return false;
     if (filters.deadlineFrom || filters.deadlineTo) {
       const date = deadlineDate(tender);
@@ -511,7 +549,7 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
   const pageCount = Math.ceil(filtered.length / pageSize);
   const current = Math.min(page, Math.max(0, pageCount - 1));
   const hasAllKeys = filtered.every((tender) => Boolean(tender.key));
-  const excelBlocked = filtered.length > excelRowLimit || !hasAllKeys;
+  const exportBlocked = filtered.length > exportRowLimit || !hasAllKeys;
   const hasFilters = Object.entries(filters).some(([name, value]) =>
     Array.isArray(value) ? value.length > 0 : value !== defaultFilters[name as keyof TenderFilters],
   );
@@ -563,33 +601,37 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
     if (!reviewOnly) window.location.hash = view.tenderHash?.startsWith("#tenders?") ? view.tenderHash : "#tenders";
   }
 
-  async function exportExcel() {
-    if (excelLoading || !filtered.length || excelBlocked) return;
-    setExcelLoading(true);
+  async function exportRegister(format: "csv" | "xlsx") {
+    if (exporting || !filtered.length || exportBlocked) return;
+    setExporting(format);
     setExportError("");
     try {
+      const snapshot = filtered.every((tender) => tender.snapshot_token && tender.evaluated_at) ? {
+        evaluated_at: filtered[0].evaluated_at,
+        snapshot_tokens: Object.fromEntries(filtered.map((tender) => [tender.key, tender.snapshot_token])),
+      } : {};
       const response = await fetch("/backend/tenders/export", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: filtered.map((tender) => tender.key) }),
+        body: JSON.stringify({ ids: filtered.map((tender) => tender.key), format, ...snapshot }),
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
         throw new Error(typeof error?.detail === "string" ? error.detail : `The export API returned HTTP ${response.status}.`);
       }
-      downloadTenderExport(await response.blob(), "criticalcare-tenders.xlsx");
+      downloadTenderExport(await response.blob(), `criticalcare-tenders.${format}`);
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : "The Excel export could not be downloaded.");
+      setExportError(error instanceof Error ? error.message : "The export could not be downloaded.");
     } finally {
-      setExcelLoading(false);
+      setExporting(null);
     }
   }
 
   return (
     <Panel title={reviewOnly ? "Review candidates" : "Tender register"} action={
       <div className="tender-export-actions">
-        <button className="button" type="button" disabled={!filtered.length} onClick={() => exportCsv(filtered)}><Download size={16} aria-hidden /> Export CSV</button>
-        <button className="button" type="button" disabled={!filtered.length || excelLoading || excelBlocked} onClick={() => void exportExcel()}><Download size={16} aria-hidden />{excelLoading ? "Preparing Excel…" : "Export Excel"}</button>
+        <button className="button" type="button" disabled={!filtered.length || !!exporting || exportBlocked} onClick={() => void exportRegister("csv")}><Download size={16} aria-hidden />{exporting === "csv" ? "Preparing CSV…" : "Export CSV"}</button>
+        <button className="button" type="button" disabled={!filtered.length || !!exporting || exportBlocked} onClick={() => void exportRegister("xlsx")}><Download size={16} aria-hidden />{exporting === "xlsx" ? "Preparing Excel…" : "Export Excel"}</button>
       </div>
     }>
       {reviewOnly ? <ManualTenderImport onImported={onChanged} /> : null}
@@ -616,7 +658,7 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
             {tenderFilterSelects.map(([key, label]) => <label key={key}>{label}
               <select value={filters[key]} onChange={(event) => updateFilters({ [key]: event.target.value })}>
                 <option value="">Any</option>
-                {optionValues(key).map((option) => <option key={option} value={option}>{key === "status" ? tenderStatus(option) : option}</option>)}
+                {optionValues(key).map((option) => <option key={option} value={option}>{key === "status" ? tenderStatus(option) : key === "effective_procurement_status" ? labelOf(option) : option}</option>)}
               </select>
             </label>)}
             <label>Deadline from (IST)<input type="date" value={filters.deadlineFrom} max={filters.deadlineTo || undefined} onChange={(event) => updateFilters({ deadlineFrom: event.target.value })} /></label>
@@ -642,7 +684,7 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
         </div>
       </details>
       {exportError ? <p className="tender-table-message" role="alert">{exportError}</p> : null}
-      {excelBlocked ? <p className="tender-table-message">{hasAllKeys ? "Filter to 10,000 or fewer tenders to export Excel." : "Excel export requires a stored record identifier for every result."}</p> : null}
+      {exportBlocked ? <p className="tender-table-message">{hasAllKeys ? "Filter to 10,000 or fewer tenders to export." : "Export requires a stored record identifier for every result."}</p> : null}
       {filtered.length === 0 ? <RegisterEmpty state={state} filtered={hasFilters || Boolean(scopeLabel && !reviewOnly)} reviewOnly={reviewOnly}
         selection={selection} discovered={counts.discovered} awaiting={counts.awaiting_verification} scanStatus={scanStatus}
         scanUnavailable={scanUnavailable} hasSourceIssues={hasSourceIssues} onClear={clearFilters} onRefresh={onChanged} /> : (
@@ -660,13 +702,14 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
                     {tender.synthesized_title ? <small className="tender-context">Generated listing label</small> : null}</td>
                   <td>{tender.category ? labelOf(tender.category) : "Equipment unknown"}<small className="tender-context">{verificationLabel(tender.equipment_verification)}</small></td>
                   <td>{tender.id}{tenderIsListingOnly(tender) ? <small className="tender-context">Provisional listing reference</small> : null}</td><td>{tender.buyer ?? "Buyer unknown"}</td>
-                  <td>{tender.institution ?? "Institution unknown"}</td><td>{tender.region ?? "Region unknown"}<small className="tender-context">{verificationLabel(tender.geography_verification)}</small></td><td>{tender.quantity ?? "Quantity unknown"}</td>
+                  <td>{tender.institution ?? "Institution unknown"}</td><td>{deliveryLabels(tender, categories, regions).join(" · ") || "Region unknown"}<small className="tender-context">{verificationLabel(tender.geography_verification)}</small></td><td>{tender.quantity ?? "Quantity unknown"}</td>
                   <td>{tender.published ? formattedDate(tender.published) : "Publication date unknown"}</td><td>{displayedDeadline(tender)}
                     {tender.submission_opens_at && (tender.buckets.includes("verified_upcoming") || tender.buckets.includes("published_upcoming")) ?
                       <small className="tender-context">Submissions open {submissionTime(tender.submission_opens_at)}{tender.submission_closes_at ?
                         ` · Published close ${submissionTime(tender.submission_closes_at)}` : ""}</small> : null}
                     {deadlineNote(tender) ? <small className="tender-context">{deadlineNote(tender)}</small> : null}</td><td>{daysRemaining(tender)}</td>
-                  <td className="tender-verification-cell"><TenderLifecycle buckets={tender.buckets} /><TenderReasons reasons={tender.verification_reasons} compact /></td>
+                  <td><TenderLifecycle buckets={tender.buckets} effective={tender.effective_procurement_status} /></td>
+                  <td className="tender-verification-cell">{tenderStatus(tender.status)}<TenderReasons reasons={tender.verification_reasons} compact /></td>
                   <td>{tender.source}{safeSource(tender.url) ? <a className="text-link tender-official-link" href={safeSource(tender.url) ?? undefined} target="_blank" rel="noreferrer" aria-label={`Open official notice for ${tender.id}`}>Official notice <ArrowUpRight size={13} aria-hidden /></a> : <small className="tender-context">Official URL unavailable</small>}</td>
                   <td>{tender.checked ? formattedDate(tender.checked) : "Pending official check"}</td>
                 </tr>
@@ -681,7 +724,7 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
         </>
       )}
       </div>
-      {selected ? <TenderDetails tender={(selected.key && tenders.find((tender) => tender.key === selected.key)) || selected} regions={regions} onClose={() => setSelected(null)} onChanged={onChanged}
+      {selected ? <TenderDetails tender={(selected.key && tenders.find((tender) => tender.key === selected.key)) || selected} categories={categories} regions={regions} onClose={() => setSelected(null)} onChanged={onChanged}
         onOpenPrimary={selected.review_under ? () => {
           const primary = tenders.find((tender) => tender.key === selected.review_under);
           if (primary) setSelected(primary);
@@ -908,8 +951,12 @@ export default function Home() {
     detail: `${scanMode(liveScan.mode)} · ${count(liveScan.pages_completed)} / ${count(liveScan.pages_total)} planned pages completed${scanWorkspace.loadError ? " · Last available snapshot" : ""}`,
   } : overview?.scan ?? (overview?.scan_status ? { status: overview.scan_status } : null);
   const unavailable = loading && !lastChecked ? "Loading local records" : "Count unavailable";
-  const status = healthError ? "Backend unreachable" : health?.status === "ready" ? "Data services ready" : health ? "Setup needed" : "Checking services";
-  const readinessTone: Tone = healthError ? "bad" : health?.status === "ready" ? "ok" : health ? "warn" : "neutral";
+  const storedOnly = health?.data_available && health.scanning_readiness === "unavailable";
+  const partialScan = health?.scanning_readiness === "partial";
+  const status = healthError ? "Backend unreachable" : overviewError ? "Data unavailable" : storedOnly ? "Stored data available" :
+    partialScan ? "Scanning limited" : health?.status === "ready" ? "Data services ready" : health ? "Setup needed" : "Checking services";
+  const readinessTone: Tone = healthError || overviewError ? "bad" : storedOnly || partialScan ? "warn" :
+    health?.status === "ready" ? "ok" : health ? "warn" : "neutral";
   const categories = (overview?.categories?.length ? overview.categories : equipment).map((category, index) => ({
     ...category,
     icon: equipment.find((item) => keyOf(item.key) === keyOf(category.key))?.icon ?? equipment[index]?.icon ?? Activity,
@@ -1000,7 +1047,11 @@ export default function Home() {
           </a>
           <div className="topbar-actions">
             <span className="local-label"><ShieldCheck size={15} aria-hidden /> Local workspace</span>
-            <Badge tone={readinessTone}>{status}</Badge>
+            <Badge tone={readinessTone}>
+              <span className="service-status">{status}</span>
+              <span className="compact-status" title={status}>{healthError || overviewError ? "Offline" : storedOnly ? "Stored data" :
+                partialScan ? "Limited" : health?.status === "ready" ? "Ready" : health ? "Setup" : "Checking"}</span>
+            </Badge>
             <button type="button" className="icon-button theme-button" aria-label="Toggle light and dark theme" onClick={() => changeTheme(getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark")}>
               <Moon className="moon" size={18} aria-hidden /><Sun className="sun" size={18} aria-hidden />
             </button>
@@ -1032,11 +1083,19 @@ export default function Home() {
             </div>
           </div>
 
-          {healthError || overviewError || health?.status === "degraded" ? (
+          {healthError || overviewError || health?.status === "degraded" || storedOnly || partialScan ? (
             <div className="readiness-alert" role="status">
               <span className="alert-icon"><TriangleAlert size={20} strokeWidth={1.7} aria-hidden /></span>
-              <div><strong>{healthError ? "Local backend is unreachable" : overviewError ? "Tender data could not be refreshed" : "Some local services need attention"}</strong>
-                <p>{healthError ? "Run start.command from the project folder, then refresh this page." : overviewError ? "Check the local API and database readiness, then refresh." : health?.checks.find((check) => ["failed", "warning", "waiting"].includes(check.status))?.detail ?? "Open Settings to inspect local service checks."}{(healthError || overviewError) && overview ? " Counts are from the last available response." : ""}</p>
+              <div><strong>{healthError ? "Local backend is unreachable" : overviewError ? "Tender data could not be refreshed" :
+                storedOnly ? "Stored tenders are available. Scanning is unavailable." :
+                partialScan ? "Scanning is limited for some sources" : "Some local services need attention"}</strong>
+                <p>{healthError ? "Run start.command from the project folder, then refresh this page." :
+                  overviewError ? "Check the local API and database readiness, then refresh." :
+                  storedOnly ? (health?.worker_readiness === "unavailable" ?
+                    "No recent worker heartbeat was received. You can still review and export stored records." :
+                    "No source is currently available for scanning. You can still review and export stored records.") :
+                  partialScan ? "Check Coverage & Recovery for affected sources and access restrictions." :
+                  health?.checks.find((check) => ["failed", "warning", "waiting"].includes(check.status))?.detail ?? "Open Settings to inspect local service checks."}{(healthError || overviewError) && overview ? " Counts are from the last available response." : ""}</p>
               </div>
               {view !== "settings" ? <TextLink to="settings">Check readiness</TextLink> : null}
             </div>

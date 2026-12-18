@@ -1,6 +1,10 @@
 # Official source verification
 
-## Phase 9 source verification
+## December 2026 source verification
+
+The registry reports configured searches, observed listings, saved originals, equipment and site confirmations, and legal evidence separately. Review the current [manual and dedicated scope outcomes](master-remediation-sources.md) alongside the [91 individual source requirements](criticalcare-source-completion-inventory.md). Direct AIIMS Jammu automation is disabled. Independent GeM and CPPP evidence remains eligible within the ordinary verification rules.
+
+## Historical Phase 9 source verification
 
 The original Desktop Comprehensive Deep Scan settled at 249 of 276 pages. Its GeM portion completed 212 of 212 after repairing eligible connection failures and following the existing dynamic paging. All 160 initially completed checkpoints remained unchanged. The subsequent scoped worker run completed all 12 planned HLL, ICMR, SKIMS and GeM pages, recording 243 listing observations. GeM's two new Uttarakhand scopes use the reviewed Almora and Nainital options. The remaining original-run exceptions have separate states for redirects, timeouts and deferred pages. [Individual outcomes for all 14 initial partial connectors](phase9-source-completion.md)
 

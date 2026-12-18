@@ -19,6 +19,8 @@ type RegionalQuantity = {
 
 type TenderEvidenceData = {
   regional_quantities?: RegionalQuantity[];
+  lots?: { source_key?: string; lot_key: string; lot_label: string | null; deadline_date: string | null;
+    deadline_at: string | null; legal_status: string | null; official_url: string | null; observed_at: string }[];
   items: EquipmentItem[];
   regions: { region: string; evidence: string; evidence_url: string }[];
   observations: {
@@ -384,6 +386,17 @@ export function TenderEvidence({ tenderId, regions, onChanged }: {
             </ul> : <p>No delivery-region evidence is recorded.</p>}
           </details>
           <RegionalQuantities items={state.data.regional_quantities ?? []} />
+          {state.data.lots?.length ? <details open>
+            <summary>Official tender lots ({state.data.lots.length})</summary>
+            <ul>{state.data.lots.map((lot) => <li key={`${lot.source_key ?? lot.official_url}:${lot.lot_key}`}>
+              <strong>{lot.lot_label || lot.lot_key}</strong>
+              {lot.legal_status ? <p>Lot status · {labelOf(lot.legal_status)}</p> : null}
+              {lot.deadline_at ? <p>Lot closing deadline · <EvidenceTime value={lot.deadline_at} /></p>
+                : lot.deadline_date ? <p>Lot closing date · <time dateTime={lot.deadline_date}>{lot.deadline_date}</time></p> : null}
+              <p>Observed · <EvidenceTime value={lot.observed_at} /></p>
+              <EvidenceLink label="Open official lot listing" url={lot.official_url} />
+            </li>)}</ul>
+          </details> : null}
           <details>
             <summary>Recent listing observations ({state.data.observations.length})</summary>
             {state.data.observations.length ? <ul>

@@ -30,6 +30,7 @@ PUNJAB_MEDICAL_BUYERS = {
 }
 PUNJAB_HEALTH_BUYERS = {
     ("Punjab Health System Corporation", "Medical Wing"): "phsc",
+    ("State Health Agency",): "punjab-health",
 }
 HARYANA_GOVERNMENT_BUYERS = {
     ("Maharaja Agrasen Medical College",): "mamc-agroha",

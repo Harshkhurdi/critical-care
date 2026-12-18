@@ -46,6 +46,8 @@ def test_hites_uses_public_complete_listing_and_exact_attachment_ids(monkeypatch
     assert result.data[0]["listed_end_date"] == "2026-10-15"
     documents, = result.followups
     result = hites.ADAPTER.fetch(documents)
+    assert {scans.scan_request_host(hites.SOURCE, page) for page in (JHAJJAR, documents)} == {hites.API_HOST}
+    assert documents.url == JHAJJAR.url == hites.ARCHIVE_URL
     assert seen == [
         ("/tender", {"type": "Tender", "isArchive": "1", "currentPage": "1", "search": "Jhajjar", "sortOrder": "Desc"}, hites.ARCHIVE_URL),
         ("/tenderFile", {"tenderId": TENDER_ID}, hites.ARCHIVE_URL),
@@ -110,7 +112,9 @@ def test_hites_quick_queues_verified_pdf_only_and_preserves_canonical_on_replay(
     with scans.transaction() as conn:
         assert conn.execute("SELECT count(*) FROM tenders").fetchone() == (0,)
         assert conn.execute("SELECT count(*) FROM verification_jobs").fetchone() == (0,)
-        assert conn.execute("SELECT count(*) FROM scan_pages WHERE status='pending'").fetchone() == (1,)
+        assert conn.execute("SELECT host,url FROM scan_pages WHERE status='pending'").fetchall() == [
+            (hites.API_HOST, hites.CURRENT_URL),
+        ]
         conn.execute("UPDATE scan_hosts SET next_allowed=now()-interval '1 second'")
     assert scans_worker.process_one(worker_id)
 
@@ -128,6 +132,64 @@ def test_hites_quick_queues_verified_pdf_only_and_preserves_canonical_on_replay(
         assert conn.execute("SELECT id,url FROM tenders").fetchall() == [canonical]
         assert conn.execute("SELECT count(*) FROM verification_jobs WHERE tender_id=%s", (canonical[0],)).fetchone() == (1,)
         assert conn.execute("SELECT count(*) FROM verification_listing_changes").fetchone() == (0,)
+
+
+def test_hites_scan_shares_api_host_lease_and_retry_after(test_schema, monkeypatch):
+    migrate()
+    with scans.transaction() as conn:
+        conn.execute("INSERT INTO sources(key,name,url) VALUES ('hites','HITES',%s)", (hites.CURRENT_URL,))
+        scan = scans.start_scan(conn)
+        conn.execute("""UPDATE scan_hosts SET lease_token=%s,lease_until=now()+interval '1 minute'
+            WHERE host=%s""", (uuid4(), hites.API_HOST))
+    assert scans_worker.claim_page(uuid4()) is None
+    with scans.transaction() as conn:
+        conn.execute("UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL WHERE host=%s", (hites.API_HOST,))
+
+    def rate_limited(url, **kwargs):
+        assert url == hites.API + '/tender'
+        raise FetchError('RATE_LIMITED', 'The source requested a pause.', http_status=429, retry_after_seconds=3600)
+
+    monkeypatch.setattr(hites, 'check_robots', lambda url, robots: None)
+    monkeypatch.setattr(hites, 'public_get', rate_limited)
+    assert scans_worker.process_one(uuid4())
+    with scans.transaction() as conn:
+        assert conn.execute("""SELECT host,next_allowed>=now()+interval '59 minutes',lease_token FROM scan_hosts
+            """).fetchall() == [(hites.API_HOST, True, None)]
+        assert conn.execute("SELECT status,error_code,host,url FROM scan_pages WHERE scan_id=%s", (scan,)).fetchone() == (
+            'failed', 'RATE_LIMITED', hites.API_HOST, hites.CURRENT_URL,
+        )
+
+
+def test_hites_respects_preserved_legacy_host_policy(test_schema):
+    migrate()
+    with scans.transaction() as conn:
+        conn.execute("INSERT INTO sources(key,name,url) VALUES ('hites','HITES',%s)", (hites.CURRENT_URL,))
+        conn.execute("INSERT INTO scan_hosts(host,block_code) VALUES (%s,'ROBOTS_DISALLOWED')", (hites.PUBLIC_HOST,))
+        scan = scans.start_scan(conn)
+        assert conn.execute("SELECT status,error_code,host,url FROM scan_pages WHERE scan_id=%s", (scan,)).fetchone() == (
+            'failed', 'ROBOTS_DISALLOWED', hites.API_HOST, hites.CURRENT_URL,
+        )
+        assert conn.execute('SELECT block_code FROM scan_hosts WHERE host=%s', (hites.PUBLIC_HOST,)).fetchone() == (
+            'ROBOTS_DISALLOWED',
+        )
+    assert scans_worker.claim_page(uuid4()) is None
+
+
+def test_legacy_pending_hites_page_claims_the_api_host(test_schema):
+    migrate()
+    with scans.transaction() as conn:
+        conn.execute("INSERT INTO sources(key,name,url) VALUES ('hites','HITES',%s)", (hites.CURRENT_URL,))
+        scan = scans.start_scan(conn)
+        conn.execute('INSERT INTO scan_hosts(host) VALUES (%s)', (hites.PUBLIC_HOST,))
+        conn.execute('UPDATE scan_pages SET host=%s WHERE scan_id=%s', (hites.PUBLIC_HOST, scan))
+        conn.execute('DELETE FROM scan_hosts WHERE host=%s', (hites.API_HOST,))
+    claim = scans_worker.claim_page(uuid4())
+    assert (claim.host, claim.url) == (hites.API_HOST, hites.CURRENT_URL)
+    with scans.transaction() as conn:
+        assert conn.execute('SELECT host,lease_token FROM scan_hosts WHERE host=%s', (hites.API_HOST,)).fetchone() == (
+            hites.API_HOST, claim.token,
+        )
+        assert conn.execute('SELECT lease_token FROM scan_hosts WHERE host=%s', (hites.PUBLIC_HOST,)).fetchone() == (None,)
 
 
 def test_hites_retrieved_pdf_fills_only_the_known_html_placeholder(test_schema, monkeypatch):
@@ -150,14 +212,14 @@ def test_hites_retrieved_pdf_fills_only_the_known_html_placeholder(test_schema, 
 
 
 def test_hites_archive_listing_documents_keep_their_region():
-    from critical_app.coverage_matrix import scoped_page_region
+    from critical_app.coverage_matrix import scoped_page_regions
 
     base = next(page for page in hites.ARCHIVE_PAGES if page.key == "archive:jhajjar")
     paginated = hites.listing_page(base, 2, "a" * 64)
     document = hites.document_page(base, 1, "1060", "b" * 64)
     for spec in (base, paginated, document):
         page = {"source_key": "hites", "page_key": spec.key, "page_number": spec.number, "url": spec.url}
-        assert scoped_page_region(page, {}, {}) == "haryana"
+        assert scoped_page_regions(page, {}, {}) == ("haryana",)
 
 
 def test_hites_pdf_repairs_a_verification_job_initialized_from_an_html_placeholder(test_schema, monkeypatch):

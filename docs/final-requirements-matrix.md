@@ -1,6 +1,20 @@
 # CriticalCare requirements matrix
 
-## Phase 9 disposition
+## December 2026 remediation disposition
+
+| Requirement | Implementation and verification | Remaining condition |
+| --- | --- | --- |
+| Expired status in exports, cancellation and closing precedence | [Register](../backend/critical_app/register.py), [eligibility migration](../backend/migrations/versions/0043_submission_safety.py) and [file regression](../backend/tests/test_register_snapshot.py). Production comparison checks every export row against the same dashboard snapshot. | Current official notices determine future changes. |
+| Equipment-specific regional quantities | The [register tests](../backend/tests/test_register_snapshot.py) cover mixed devices and consignees. Exact saved deliveries are recorded in the [evidence review](master-remediation-evidence.md). | Other documents still require equipment-to-line evidence. |
+| Six region scan plans and preview | [Planner](../backend/critical_app/scan_planning.py), [preview regression](../backend/tests/test_scan_planning.py) and production evidence for all six regional plans. | Current scoped collection still depends on portal availability and publisher boundaries. |
+| Portal holds, scoped revalidation and operator assistance | [Portal workflow](../backend/critical_app/portal_holds.py), [lease, expiry and refusal tests](../backend/tests/test_portal_holds.py). Readiness and holds are visible separately. | No new publisher access clearance or live CAPTCHA session handoff was established. |
+| Route-specific verification, legal holds and Verify Closest | [Recovery decision](../backend/critical_app/verification_recovery.py) and [independent-route tests](../backend/tests/test_route_recovery.py). A failed route preserves unresolved evidence gates. | Material amendments, long HLL lookups and some auction or retender relations need further work or external evidence. |
+| Disabled direct AIIMS Jammu route | [Migration](../backend/migrations/versions/0041_jammu_direct_disabled.py) and [archival and independent publication tests](../backend/tests/test_aiims_jammu_expansion.py). Saved observations were rechecked against the baseline. | Current evidence requires separately permitted publication. |
+| Manual, permission-required and dedicated scopes | [Individual scope outcomes](master-remediation-sources.md) and [observed coverage reporting](../backend/critical_app/source_capabilities.py). | Six dedicated scopes, 22 manual requirements and nine permission-required requirements still have coverage dependencies. |
+| Outstanding deadlines, evidence and delivery | [Exact-cohort evidence review](master-remediation-evidence.md), original replays and expiry checks against the saved baseline. | Chamba originals, Kichha clarification, exact Jhajjar lot treatment and historical cohorts remain open. |
+| Protected data, local startup, instrumentation and scheduling | [Preservation, exports, production checks and tests](final-remediation-progress.md) and [operations runbook](operations-runbook.md). | Local schedule is off. Live sleep recovery and scan and attachment queue timing have further validation or engineering work. |
+
+## Historical Phase 9 disposition
 
 | Requirement | Observed outcome | Evidence and remaining work |
 | --- | --- | --- |

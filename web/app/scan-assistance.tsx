@@ -1,6 +1,7 @@
 import { ArrowUpRight, CircleHelp, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Badge, Empty, Panel, TextLink, labelOf, safeSource } from "./dashboard-ui";
+import { PortalHolds } from "./portal-holds";
 
 type AssistanceTask = {
   id: string; scan_id: string; source_key: string; name: string; url: string | null;
@@ -32,6 +33,7 @@ export function ScanAssistance() {
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,13 +67,14 @@ export function ScanAssistance() {
   }
 
   return (
+    <>
     <Panel title="CAPTCHA tasks" subtitle="Official portals that require human verification." action={
-      <button type="button" className="button" disabled={busy} onClick={() => setRevision((value) => value + 1)}>
+      <button type="button" className="button" disabled={busy} onClick={refresh}>
         <RefreshCw size={15} aria-hidden />Refresh tasks
       </button>
     }>
       <div className="scan-body">
-        <p>Complete verification directly at the official portal. Use the tender detail view to import any documents you download.</p>
+        <p>See Portal access holds for assisted browser availability. You can also complete verification directly at the official portal and import downloaded documents from the tender detail view.</p>
         <div className="scan-actions"><TextLink to="tenders">Open tenders</TextLink><TextLink to="coverage">Source health and recovery</TextLink></div>
         {error ? <p role="alert">{error}</p> : null}
         {notice ? <p role="status">{notice}</p> : null}
@@ -112,5 +115,7 @@ export function ScanAssistance() {
         {tasks ? "When a scanner detects a CAPTCHA, the affected operation appears here." : error ? "Refresh tasks to try again." : "Reading recorded tasks from the local backend."}
       </Empty>}
     </Panel>
+    <PortalHolds onActionSuccess={refresh} />
+    </>
   );
 }

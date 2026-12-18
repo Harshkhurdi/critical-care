@@ -39,3 +39,35 @@ RAIPUR_ITEM = {
     "location": "Buyer terms · Annexure A, Technical Specification",
     "evidence_url": RAIPUR_TERMS, "evidence_digest": RAIPUR_LINKS[RAIPUR_TERMS],
 }
+
+PUDUCHERRY_REFERENCE = "GEM/2026/B/8335727"
+PUDUCHERRY_ORIGINAL = "f24ba829e0e2d01c3a116386ce59915eb04fdb825b3d0da04bd598d021bb3a48"
+SMGS_CONSUMABLES_REFERENCE = "GEM/2026/B/8307551"
+SMGS_CONSUMABLES_ORIGINAL = "231386fb664134d1642fa4b7185b3aad275167e761777b93a2e6ec3076bc2269"
+REVIEWED_GEM_DELIVERY = {
+    RAIPUR_REFERENCE: RAIPUR_ORIGINAL, PUDUCHERRY_REFERENCE: PUDUCHERRY_ORIGINAL,
+    SMGS_CONSUMABLES_REFERENCE: SMGS_CONSUMABLES_ORIGINAL,
+}
+
+
+def puducherry_delivery(findings):
+    allocations = findings.get("destinations", [])
+    schedule = [row for row in allocations if row["location"] == "Page 5"]
+    if (len(schedule) != 2
+            or {(row["pin_code"], row["quantity"], row["geography"]["status"])
+                for row in schedule} != {("609602", 3, "outside"), ("605009", 4, "outside")}):
+        return findings
+    retained = [row for row in allocations if not (
+        row["location"] == "Page 3" and row["address"] == "मा�ा /" and row["quantity"] is None
+    )]
+    if len(retained) != len(allocations) - 1:
+        return findings
+    items = findings.get("items", [])
+    if (len(items) != 1 or items[0]["description"] != "Volumetric Infusion Pump (Q2)"
+            or items[0]["category"] != "INFUSION_PUMPS"):
+        return findings
+    item = {**items[0], "quantity": 7, "unit": "units", "location": "Pages 1 and 5"}
+    retained = [{**row, "item_description": item["description"], "item_location": item["location"],
+                 "item_declared_quantity": 7} for row in retained]
+    return {**findings, "items": [item], "destinations": retained, "reviewed_delivery_geography": True,
+            "reviewed_original_base": {"items": items, "destinations": allocations}}

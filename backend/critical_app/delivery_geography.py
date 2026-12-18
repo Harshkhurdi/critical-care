@@ -138,11 +138,33 @@ DELHI_HOSPITALS = "https://health.delhi.gov.in/health/delhi-government-hospitals
 CMSS_ADDRESSES = "https://www.cmss.gov.in/wp-content/uploads/2022/10/TED-3.pdf"
 LUCKNOW_PINS = "https://lucknow.nic.in/std-pin-codes/"
 HLL_ADDRESSES = "https://www.lifecarehll.com/contact"
+REVIEWED_DELIVERY_PINS = {
+    "180001": ("Jammu and Kashmir", "Jammu", "https://jammu.nic.in/std-pin-codes/"),
+    "206122": ("Uttar Pradesh", "Auraiya", "https://auraiya.nic.in/std-pin-codes/"),
+    "208010": ("Uttar Pradesh", "Kanpur", "https://esic.gov.in/attachments/recruitmentfile/Walk_In_Interview_On_21st_January_2026_For_Full_Time_And_Part_Time_Contractual_Specialist_And_Senior_Residents_03_Years_1767783528.pdf#page=1"),
+    "209101": ("Uttar Pradesh", "Kanpur Dehat", "https://kanpurdehat.nic.in/std-pin-codes/"),
+    "271801": ("Uttar Pradesh", "Bahraich", POSTAL_DIRECTORY + "#page=55"),
+    "273012": ("Uttar Pradesh", "Gorakhpur", POSTAL_DIRECTORY + "#page=56"),
+    "302006": ("Rajasthan", "Jaipur", "https://esic.gov.in/Publications/esimedicalbenefits151112.pdf#page=32"),
+    "361305": ("Gujarat", "Devbhumi Dwarka", "https://devbhumidwarka.nic.in/divisions/revenue/"),
+    "380016": ("Gujarat", "Ahmedabad", "https://beta.guts.ac.in/colleges/ikdrc-its"),
+    "382028": ("Gujarat", "Gandhinagar", "https://gecg28.ac.in/uploads/news/2025-05-0617465174971746517497_18cf0e92dd9a0f476.pdf#page=1"),
+    "387002": ("Gujarat", "Kheda", "https://kheda.nic.in/std-pin-codes/"),
+    "462020": ("Madhya Pradesh", "Bhopal", "https://www.indiascienceandtechnology.gov.in/allstinstitutions/all-india-institute-medical-sciences-aiims-bhopal?language=en"),
+    "486889": ("Madhya Pradesh", "Singrauli", "https://singrauli.nic.in/en/std-pin-codes/"),
+    "641105": ("Tamil Nadu", "Coimbatore", "https://uat.indiapost.gov.in/Financial/DOP_PDFFiles/imtListMOneyGram.pdf#page=112"),
+    "673008": ("Kerala", "Kozhikode", "https://www.govtmedicalcollegekozhikode.ac.in/institution/medical-college"),
+    "689699": ("Kerala", "Pathanamthitta", "https://health.kerala.gov.in/assets/backend/uploads/Galleryitem/1774070640719916785.pdf#page=146"),
+    "700104": ("West Bengal", "South 24 Parganas", "https://esic.gov.in/attachments/rtifile/7378be19207a9677bd0277feee570cef.pdf#page=1"),
+}
 DELIVERY_PINS = {
+    **REVIEWED_DELIVERY_PINS,
     "110029": ("Delhi", None, "https://vmmc-sjh.mohfw.gov.in/vmmc-safdarjung-hospital"),
     "110085": ("Delhi", None, DELHI_HOSPITALS),
     "110091": ("Delhi", None, DELHI_HOSPITALS),
+    "160002": ("Chandigarh", None, "https://esic.gov.in/attachments/tenderfile/e68ab404a8b6904ad424004c67ce4238.pdf#page=4"),
     "160015": ("Chandigarh", None, "https://chandigarhdistrict.nic.in/about-district/std-pin-codes/"),
+    "573116": ("Karnataka", "Hassan", "https://hassan.nic.in/en/std-pin-codes/"),
     "181134": ("Jammu and Kashmir", "Samba", "https://www.aiimsjammu.edu.in/wp-content/uploads/2026/11/GeM-Bidding-10094986.pdf"),
     "181141": ("Jammu and Kashmir", "Samba", "https://samba.gov.in/public-utility-category/tehsil/"),
     "190010": ("Jammu and Kashmir", "Srinagar", "https://srinagar.gov.in/public-utility-category/colleges/"),

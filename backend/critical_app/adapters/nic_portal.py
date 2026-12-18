@@ -2,18 +2,17 @@
 
 from datetime import date, datetime, timedelta
 from hashlib import sha256
-from http.cookiejar import CookieJar
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit
-from urllib.request import HTTPCookieProcessor, HTTPSHandler, ProxyHandler, build_opener
 
 from .institutional_candidates import equipment_signals
 from .listings import ListingAdapter, stable_hash
 from .nic_closing_form import close_within_week_fields, has_closing_scope, has_week_scope
 from .nic_endpoints import PORTALS
 from .nic_organisations import ORGANISATIONS, fetch_organisation, organisation_pages
+from .nic_public_home import PUBLIC_HOME, fetch_public_home
 from .nic_tender_fields import IST, TENDER_LABEL, listed_datetime
-from .public_http import HTML_LIMIT, TLS_CONTEXT, NoRedirect, check_robots, has_captcha, public_form_post, public_get
+from .public_http import HTML_LIMIT, check_robots, has_captcha, public_session, public_form_post, public_get
 from .tables import table_rows
 from .types import FetchedPage, FetchError, PageSpec
 
@@ -144,7 +143,33 @@ class NICTenderAdapter(ListingAdapter):
             return page == week_page(self.source, match[1], int(match[2]))
         return False
 
+    def supports_listing_check(self, page: PageSpec) -> bool:
+        """Single read only. Other scopes depend on a distinct form or session pager."""
+        today = datetime.now(IST).date().isoformat()
+        return ((self.source not in PUBLIC_HOME and page in self.pages)
+                or page == closing_page(self.source, today, 1))
+
+    def parse_assisted_listing(self, page: PageSpec, body: bytes) -> FetchedPage:
+        if not self.supports_listing_check(page) or not 0 < len(body) <= HTML_LIMIT:
+            raise FetchError("UNSUPPORTED_PAGE", "The selected listing is outside its reviewed scope or date.")
+        try:
+            html = body.decode("utf-8")
+            if has_captcha(html):
+                raise FetchError("CAPTCHA_REQUIRED", "The public listing still requires human verification.")
+            if page.key == "latest-home":
+                notices = parse_nic_home(html, page)
+            else:
+                notices, _ = parse_closing(html, self.source, page.key.split(":")[1], 1)
+        except ValueError:
+            raise FetchError("PARSE_ERROR", "The assisted page did not contain the selected official listing.") from None
+        return FetchedPage(
+            notices, len(body), sha256(body).hexdigest(), page,
+            scope_limit="One manually confirmed public listing. Fingerprint and size cover only the displayed table sample.",
+        )
+
     def fetch(self, page: PageSpec) -> FetchedPage:
+        if page in self.pages and self.source in PUBLIC_HOME:
+            return fetch_public_home(self.source, page)
         if page in self.pages or not self.accepts_page(page):
             return super().fetch(page)
 
@@ -155,9 +180,7 @@ class NICTenderAdapter(ListingAdapter):
         if day != datetime.now(IST).date().isoformat():
             raise FetchError("LISTING_WINDOW_EXPIRED", "The planned Closing Today date has elapsed.")
         ordinal = int(ordinal_text)
-        opener = build_opener(
-            ProxyHandler({}), HTTPSHandler(context=TLS_CONTEXT), NoRedirect(), HTTPCookieProcessor(CookieJar()),
-        )
+        opener = public_session()
         entry_url = page.url
         body, notices, second_url = self.fetch_closing(entry_url, opener, day, 1)
         if ordinal == 2:
@@ -174,7 +197,7 @@ class NICTenderAdapter(ListingAdapter):
     def fetch_week(self, page, day, ordinal):
         if day != datetime.now(IST).date().isoformat():
             raise FetchError("LISTING_WINDOW_EXPIRED", "The planned public seven-day closing window has elapsed.")
-        opener = build_opener(ProxyHandler({}), HTTPSHandler(context=TLS_CONTEXT), NoRedirect(), HTTPCookieProcessor(CookieJar()))
+        opener = public_session()
         endpoint = PORTALS[self.source]
         check_robots(page.url, self.robots_url)
         check_robots(endpoint, self.robots_url)

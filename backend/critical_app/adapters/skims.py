@@ -237,11 +237,35 @@ def article_documents(parser: ArticleDocuments) -> list[dict]:
     return [{"label": "Listed official document", "url": url} for url in links]
 
 
+def cite_article_documents(notice: dict, parser: ArticleDocuments) -> None:
+    notice["linked_notices"] = article_documents(parser)
+    # Some older articles link Word originals or predate Tenders_Purchase.
+    # Cite the published locator for manual review only. Do not request the
+    # attachment or use the embedded third-party document viewer.
+    manual = {}
+    for href in parser.documents:
+        try:
+            target = urlsplit(urljoin(ORIGIN + "/", href))
+        except ValueError:
+            continue
+        path = unquote(target.path)
+        if (
+            target.scheme != "https" or target.netloc != "skims.ac.in" or target.query or target.fragment
+            or not path.isprintable()
+            or not re.fullmatch(r"/images/(?:Tenders|documents)/[^/\\?#%]{1,240}\.(?:pdf|docx?)", path, re.I)
+        ):
+            continue
+        url = ORIGIN + quote(path, safe="/")
+        manual[url] = {"url": url, "format": path.rsplit(".", 1)[1].lower()}
+    if manual:
+        notice["manual_attachments"] = list(manual.values())
+
+
 def enrich_documents(notice: dict, html: str) -> None:
     parser = parse_article(html)
     if parser.title != notice["listing_title"]:
         raise ValueError("The SKIMS article identity does not match its listing.")
-    notice["linked_notices"] = article_documents(parser)
+    cite_article_documents(notice, parser)
 
 
 def article_fetch_error(body: bytes) -> FetchError:
@@ -325,7 +349,7 @@ class SKIMSAdapter(InstitutionalListingAdapter):
                 raise ValueError("The SKIMS article identity does not match its listing.")
         except ValueError:
             raise article_fetch_error(body) from None
-        notice["linked_notices"] = article_documents(parsed)
+        cite_article_documents(notice, parsed)
         return FetchedPage(
             [notice], len(body), sha256(body).hexdigest(), page,
             scope_limit="Published SKIMS article and document links. This checkpoint retrieves HTML only.",

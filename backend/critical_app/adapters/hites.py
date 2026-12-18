@@ -14,9 +14,12 @@ from .public_http import HTML_LIMIT, TLS_CONTEXT, NoRedirect, check_robots, publ
 from .types import FetchError, FetchedPage, PageSpec
 
 SOURCE = "hites"
-CURRENT_URL = "https://hllhites.com/tenders/tender"
-ARCHIVE_URL = "https://hllhites.com/tenders/archieveTender"
-API_ORIGIN = "https://api.hllhites.com"
+PUBLIC_HOST = "hllhites.com"
+API_HOST = "api.hllhites.com"
+CURRENT_URL = f"https://{PUBLIC_HOST}/tenders/tender"
+ARCHIVE_URL = f"https://{PUBLIC_HOST}/tenders/archieveTender"
+LISTING_URLS = (CURRENT_URL, ARCHIVE_URL)
+API_ORIGIN = f"https://{API_HOST}"
 API = API_ORIGIN + "/hites/service/website"
 ROBOTS = API_ORIGIN + "/robots.txt"
 TENDER_ID = re.compile(r"(?:T_ID_[0-9]{13}[A-Za-z0-9_-]{8,40}|[1-9][0-9]{0,11}|TA[0-9]{3,8})")
@@ -64,10 +67,10 @@ def document_route(value):
         return None
     path = unquote(url.path)
     match = DOCUMENT_PATH.fullmatch(path) or LEGACY_PDF_PATH.fullmatch(path)
-    if ((url.scheme, url.netloc) != ("https", "api.hllhites.com") or url.query or url.fragment
+    if ((url.scheme, url.netloc) != ("https", API_HOST) or url.query or url.fragment
             or not match or not path.isprintable() or "\ufffd" in path):
         return None
-    return API_ORIGIN + quote(path, safe="/"), match[1].lower()
+    return API_ORIGIN + quote(path, safe="/"), path.rsplit(".", 1)[1].lower()
 
 
 def fetch_rows(path, headers, referer):
@@ -189,6 +192,7 @@ def document_position(page):
 
 class HITESAdapter(ListingAdapter):
     quick_followups = True
+    reconcile_followups = True
 
     def __init__(self):
         super().__init__(SOURCE, (CURRENT, *ARCHIVE_PAGES), None, "hites-public-tenders-v1", SCOPE)
@@ -201,6 +205,11 @@ class HITESAdapter(ListingAdapter):
 
     def accepts_page(self, page):
         return listing_position(page) is not None or document_position(page) is not None
+
+    def reconciliation_base(self, page):
+        """Resolve a saved fingerprint or document checkpoint to its reviewed base search."""
+        position = listing_position(page) or document_position(page)
+        return position[0] if position and position[0] != page else None
 
     def record_candidate(self, cursor, notice, listing_url):
         tender_id = super().record_candidate(cursor, notice, listing_url)

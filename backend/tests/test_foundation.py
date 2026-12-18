@@ -86,8 +86,36 @@ def test_registry_and_migration_readiness(test_schema, client):
     with database_engine().begin() as conn:
         conn.execute(text("INSERT INTO sources(key,name,url) VALUES('test','Test source','https://example.invalid/')"))
     health = client.get("/health").json()
-    assert health["status"] == "ready"
+    assert health["status"] == "degraded"
+    assert health["data_available"]
+    assert health["worker_readiness"] == "unavailable" and health["scanning_readiness"] == "unavailable"
     assert any(c["name"] == "Source registry" and c["status"] == "ready" for c in health["checks"])
+
+
+def test_readiness_and_coverage_use_hites_request_host_and_opt_in(test_schema, client):
+    from critical_app.source_capabilities import read_route_checks
+    from critical_app.source_requirements import read_source_activity
+
+    migrate()
+    with database_engine().begin() as conn:
+        conn.exec_driver_sql("""
+            INSERT INTO sources(key,name,url,status) VALUES
+                ('hites','HITES','https://hllhites.com/tenders/tender','unscanned'),
+                ('aiims-bathinda','AIIMS Bathinda','https://aiimsbathinda.edu.in/ProcurementTypes.aspx','unscanned');
+            INSERT INTO scan_workers VALUES (gen_random_uuid(),now());
+            INSERT INTO scan_hosts(host,block_code) VALUES ('api.hllhites.com','ROBOTS_DISALLOWED');
+        """)
+    health = client.get("/health").json()
+    assert health["data_available"] and health["worker_readiness"] == "ready"
+    assert health["scanning_readiness"] == "unavailable"
+    scan = client.post("/scans", json={"mode": "quick"})
+    assert scan.is_success, scan.text
+    with database_engine().begin() as conn:
+        assert not read_source_activity(conn)["hites"]["can_resume"]
+        assert all(row["block_code"] == "ROBOTS_DISALLOWED"
+                   for key, rows in read_route_checks(conn).items() if key[0] == "hites" for row in rows)
+        conn.exec_driver_sql("UPDATE scan_hosts SET block_code=NULL WHERE host='api.hllhites.com'")
+    assert client.get("/health").json()["scanning_readiness"] == "ready"
 
 
 def test_confirmed_metrics_require_device_destination_and_verified_deadline(test_schema, client):

@@ -6,7 +6,11 @@ The selected checkout is `/Users/harshkhurdi/Desktop/critical-app` on `main`. It
 
 The pre-change database archive passed the archive listing check. [Desktop backup](/Users/harshkhurdi/Desktop/critical-app/.runtime/backups/pre-source-completion-20261205T222116Z.dump)
 
-## Work in progress
+## December 12 handoff
+
+The top navigation is live. See the [measured results](criticalcare-source-completion-results.md), [source inventory](criticalcare-source-completion-inventory.md) and [verification outcomes](criticalcare-source-completion-verification.md) for what passed and what remains.
+
+## Starting work items
 
 - Punjab and Haryana official listings, exact buyer scopes, PHSC and HMSCL underlying procurement files.
 - Jammu and Kashmir and Chandigarh official routes, with existing AIIMS Jammu operation preserved.

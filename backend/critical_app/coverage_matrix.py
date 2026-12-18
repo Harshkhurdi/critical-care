@@ -7,13 +7,11 @@ from sqlalchemy import text
 
 from critical_app.adapters import ADAPTERS, PageSpec, gem, hites
 from critical_app.database import database_engine
-from critical_app.scans import HITES_REGION_TERMS, REGIONAL_GEM_STATES, listing_position
+from critical_app.overview import read_tender_register
+from critical_app.scans import HITES_REGION_TERMS, listing_position
 from critical_app.source_requirements import read_source_requirements
 
 router = APIRouter()
-
-GEM_REGIONS = {value: key for key, value in REGIONAL_GEM_STATES.items()}
-
 
 def hites_page_scope(page):
     spec = PageSpec(page["page_key"], page["page_number"], page["url"])
@@ -21,18 +19,19 @@ def hites_page_scope(page):
     return position[0].key if position else None
 
 
-def scoped_page_region(page, sources, regional_queries):
+def scoped_page_regions(page, sources, regional_queries):
     if page["source_key"] == "hites":
         scope = hites_page_scope(page)
         term = scope.removeprefix("archive:") if scope else None
-        return next((key for key, terms in HITES_REGION_TERMS.items() if term in terms), None)
+        return tuple(key for key, terms in HITES_REGION_TERMS.items() if term in terms)
     if page["source_key"] != "gem":
-        return sources[page["source_key"]]["region"]
+        value = sources[page["source_key"]]["region"]
+        return (value,) if value else ()
     parts = page["page_key"].split(":")
     if len(parts) < 2 or not parts[1].startswith("regional-"):
-        return None
+        return ()
     query = regional_queries.get(parts[1].removeprefix("regional-"))
-    return GEM_REGIONS.get(query.parent) if query and query.form in {"buyer-state", "consignee"} else None
+    return query.applicable_regions if query else ()
 
 
 def read_matrix(conn):
@@ -40,8 +39,7 @@ def read_matrix(conn):
         SELECT key,name,region,status,detail FROM sources ORDER BY name
     """)).mappings()}
     regional_queries = {query.key: query for query in gem.REGIONAL_QUERIES}
-    active_region_keys = {GEM_REGIONS[q.parent] for q in regional_queries.values()
-                          if q.form in {"buyer-state", "consignee"} and q.parent in GEM_REGIONS}
+    active_region_keys = {region for query in regional_queries.values() for region in query.applicable_regions}
     selected = conn.execute(text("""
         SELECT id,mode,status,started_at,finished_at,reconciles_scan_id FROM scans
         ORDER BY (mode='comprehensive') DESC,started_at DESC,id DESC LIMIT 1
@@ -53,20 +51,19 @@ def read_matrix(conn):
     """), {"id": selected["id"], "previous": selected["reconciles_scan_id"]}).mappings().all() if selected else []
     by_region = defaultdict(list)
     for page in pages:
-        region = scoped_page_region(page, sources, regional_queries)
-        if region:
+        for region in scoped_page_regions(page, sources, regional_queries):
             by_region[region].append(page)
+    active_ids = [row.key for row in read_tender_register(conn) if row.effective_procurement_status == "verified_active"]
     tender_evidence = conn.execute(text("""
         SELECT t.id::text AS id, i.category_key,
-               bool_or(i.classification='confirmed') AS confirmed,a.id IS NOT NULL AS active,t.verification_at,
+               bool_or(i.classification='confirmed') AS confirmed,t.id=ANY(CAST(:active AS uuid[])) AS active,t.verification_at,
                ARRAY(SELECT region_key FROM current_tender_regions tr WHERE tr.tender_id=t.id) AS regions,
                ARRAY(SELECT region_key FROM verified_equipment_destinations d
                      WHERE d.tender_id=t.id AND d.category_key=i.category_key) AS equipment_regions
         FROM tenders t JOIN tender_items i ON i.tender_id=t.id
-        LEFT JOIN active_tenders a ON a.id=t.id
         WHERE t.review_state<>'excluded' AND i.classification IN ('confirmed','review') AND i.category_key IS NOT NULL
-        GROUP BY t.id,i.category_key,a.id
-    """)).mappings().all()
+        GROUP BY t.id,i.category_key
+    """), {"active": active_ids}).mappings().all()
     by_category = defaultdict(list)
     for row in tender_evidence:
         by_category[row["category_key"]].append(row)

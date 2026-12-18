@@ -36,6 +36,7 @@ const actions = [
   ["process", "Process Eligible Attachments"],
   ["resume", "Resume Remaining Attachments"], ["retry_failed", "Retry Failed Attachments"],
   ["recover_supported", "Recover Supported Attachments"],
+  ["reprocess_extracted_manual", "Reprocess Extracted Manual Attachments"],
   ["deduplicate", "Consolidate Exact Duplicate Reviews"],
 ] as const;
 type Action = (typeof actions)[number][0];
@@ -158,7 +159,7 @@ export function AttachmentMonitor() {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ message: string; failed?: boolean } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -180,22 +181,24 @@ export function AttachmentMonitor() {
 
   async function act(action: Action) {
     setBusy(true);
-    setNotice("");
+    setNotice(null);
     try {
       const result = await attachmentRequest<{ added: number; queued: number; inspected?: number; resolved?: number }>("/actions", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }),
         signal: AbortSignal.timeout(30_000),
       });
       if (result.resolved !== undefined) {
-        setNotice(`${count(result.resolved)} exact duplicate reviews consolidated.`);
+        setNotice({ message: `${count(result.resolved)} exact duplicate reviews consolidated.` });
       } else if (result.inspected !== undefined) {
-        setNotice(`${count(result.inspected)} saved originals checked. ${count(result.added)} linked files added.`);
+        setNotice({ message: `${count(result.inspected)} saved originals checked. ${count(result.added)} linked files added.` });
+      } else if (action === "reprocess_extracted_manual") {
+        setNotice({ message: `${count(result.queued)} extracted attachments queued for reprocessing.` });
       } else {
-        setNotice(action === "inventory" ? `${count(result.added)} linked files added.` : `${count(result.queued)} attachment checks queued.`);
+        setNotice({ message: action === "inventory" ? `${count(result.added)} linked files added.` : `${count(result.queued)} attachment checks queued.` });
       }
       setRevision((value) => value + 1);
     } catch (problem) {
-      setNotice(problem instanceof Error ? problem.message : "The attachment action failed.");
+      setNotice({ message: problem instanceof Error ? problem.message : "The attachment action failed.", failed: true });
     } finally {
       setBusy(false);
     }
@@ -206,7 +209,7 @@ export function AttachmentMonitor() {
       disabled={busy || !snapshot} onClick={() => void act(action)}>{label}</button>)}
       {error ? <button className="button" type="button" onClick={() => setRevision((value) => value + 1)}>Refresh status</button> : null}</div>
     {error ? <p role="alert">{error}</p> : null}
-    {notice ? <p role="status">{notice}</p> : null}
+    {notice ? <p role={notice.failed ? "alert" : "status"}>{notice.message}</p> : null}
     {snapshot ? <>
       <dl className="scan-facts">{totals.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{count(snapshot.summary[key])}</dd></div>)}</dl>
       <label>

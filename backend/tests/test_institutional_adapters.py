@@ -94,8 +94,8 @@ def test_site_and_document_routes_reject_official_path_lookalikes(monkeypatch):
         with pytest.raises(FetchError) as error:
             ADAPTERS[source].fetch(PageSpec("unreviewed", 1, url + "/archive"))
         assert error.value.error_code == "UNSUPPORTED_PAGE"
-    assert "aiims-jammu" in ADAPTERS
-    assert "aiims-jammu" in AUTOMATIC_SOURCES
+    assert "aiims-jammu" not in ADAPTERS
+    assert "aiims-jammu" not in AUTOMATIC_SOURCES
     assert "gem-global" in ADAPTERS and "gem-global" in AUTOMATIC_SOURCES
     for invalid in (
         "//uhsr.ac.in/sites/default/files/2026-11/file.pdf",

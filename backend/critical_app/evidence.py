@@ -1,6 +1,7 @@
 """Read the saved evidence behind a tender's review status."""
 
-from datetime import datetime
+from datetime import date, datetime
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
@@ -64,6 +65,17 @@ class AutomaticEvidence(BaseModel):
     observed_at: datetime
 
 
+class LotEvidence(BaseModel):
+    lot_key: str
+    lot_label: str
+    deadline_date: date | None
+    deadline_at: datetime | None
+    legal_status: Literal['unknown', 'open', 'closed', 'cancelled', 'withdrawn']
+    official_url: str
+    source_digest: str | None
+    observed_at: datetime
+
+
 class TenderEvidence(BaseModel):
     automatic_evidence: list[AutomaticEvidence]
     items: list[ItemEvidence]
@@ -75,6 +87,7 @@ class TenderEvidence(BaseModel):
     pending_manual_amendments: list[PendingManualAmendment]
     listing_checks: list[ListingCheck]
     regional_quantities: list[dict]
+    lots: list[LotEvidence]
 
 
 def notice_links(payload: dict) -> list[NoticeLink]:
@@ -133,6 +146,10 @@ def read_tender_evidence(tender_id: UUID) -> TenderEvidence:
                 SELECT field,value,location,excerpt,source_url,document_hash,parser_version,observed_at
                 FROM verification_evidence WHERE tender_id=:id ORDER BY id DESC LIMIT 150
             """), parameters).mappings()
+            lots = connection.execute(text("""
+                SELECT lot_key,lot_label,deadline_date,deadline_at,legal_status,official_url,source_digest,observed_at
+                FROM tender_lots WHERE tender_id=:id ORDER BY source_key,lot_key
+            """), parameters).mappings()
             return TenderEvidence(
                 automatic_evidence=[AutomaticEvidence.model_validate(row) for row in automatic],
                 items=[ItemEvidence.model_validate(row) for row in items],
@@ -147,6 +164,7 @@ def read_tender_evidence(tender_id: UUID) -> TenderEvidence:
                 ],
                 documents=read_documents(connection, tender_id),
                 regional_quantities=read_regional_quantities(connection, tender_id),
+                lots=[LotEvidence.model_validate(row) for row in lots],
                 review_decisions=read_review_history(connection, tender_id),
                 verifications=read_verifications(connection, tender_id),
                 pending_manual_amendments=read_pending_manual_amendments(connection, tender_id),

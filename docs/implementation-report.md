@@ -1,6 +1,10 @@
 # CriticalCare implementation and verification
 
-## Phase 9 Desktop results
+## December 2026 master remediation
+
+The current Desktop release uses schema `0043_submission_safety`, the shared tender register, regional scan previews, scoped portal revalidation and evidence-stage recovery. The production smoke checks, before-and-after statistics, independent review, backup restore and unresolved items are recorded in the [master remediation report](final-remediation-progress.md). [Requirement dispositions](final-requirements-matrix.md)
+
+## Historical Phase 9 Desktop results
 
 The selected release runs at [127.0.0.1:3001](http://127.0.0.1:3001). Its API binds to port 8766. PostgreSQL uses the Desktop workspace's private socket, database `criticalcare` and schema revision `0037_hll_listing_verification`. Startup now refuses a symbolic link at the runtime, PostgreSQL data, or socket path. The original services use their own runtime. [Independent validation](phase9-final-validation.md)
 

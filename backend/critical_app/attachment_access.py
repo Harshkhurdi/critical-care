@@ -8,7 +8,10 @@ from zipfile import ZipFile
 
 from defusedxml.ElementTree import fromstring
 
-from critical_app.document_extract import MAX_TEXT, extract_sections
+from critical_app.document_extract import (
+    MAX_COLUMNS, MAX_ROWS, MAX_TEXT, allocation_table, extract_sections, geometry_delivery,
+    normalized_cell, purchase_table,
+)
 
 
 DOWNLOAD = re.compile(
@@ -55,4 +58,25 @@ def docx_findings(blob):
     notes = ["Text review was capped at the extraction limit."] if len(value) > MAX_TEXT else []
     if not value.strip():
         notes.append("No readable notice text in the Word document body.")
-    return extract_sections([("Word document body", value[:MAX_TEXT])], notes)
+    fields, destinations = [], []
+    if len(value) <= MAX_TEXT:
+        for number, table in enumerate(root.iter(WORD + "tbl"), 1):
+            if number > 100 or len(table.findall(WORD + "tr")) > MAX_ROWS:
+                notes.append("Word table review was capped at the extraction limit.")
+                break
+            rows = []
+            for tr in table.findall(WORD + "tr"):
+                cells = tr.findall(WORD + "tc")
+                if len(cells) > MAX_COLUMNS:
+                    notes.append("Word table review was capped at the column limit.")
+                    rows = []
+                    break
+                rows.append([normalized_cell(" ".join(
+                    "".join(part.text or "" for part in paragraph.iter(WORD + "t"))
+                    for paragraph in cell.findall(WORD + "p"))) for cell in cells])
+            where = f"Word table {number}"
+            fields.extend(purchase_table(rows, where))
+            fields.extend(allocation_table(rows, where))
+            destinations.extend(geometry_delivery(rows, where))
+    return extract_sections([("Word document body", value[:MAX_TEXT])], notes,
+                            layout_fields={"Word document body": fields}, layout_destinations=destinations)

@@ -1,6 +1,6 @@
 """Attribute only quantities that the confirmed original links to an equipment line."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 from sqlalchemy import text
 
@@ -67,17 +67,33 @@ def breakdown(row, verified_regions):
     return result
 
 
-def read_regional_quantities(connection, tender_id):
+def regional_quantities_by_tender(connection, tender_ids):
+    """Use the same equipment/region pairs for evidence, register and both exports."""
+    result = defaultdict(list)
+    if not tender_ids:
+        return result
     rows = connection.execute(text("""
-        SELECT i.description,i.quantity,i.quantity_unit,f.digest,f.findings,d.source_url
+        SELECT i.tender_id,i.category_key,i.description,i.quantity,i.quantity_unit,f.digest,d.source_url,
+            jsonb_build_object('items',coalesce(f.findings->'items','[]'::jsonb),
+                'destinations',coalesce(f.findings->'destinations','[]'::jsonb)) AS findings,
+            matched.regions
         FROM tender_items i JOIN document_files f ON f.digest=split_part(i.item_key,':',2)
         JOIN LATERAL (SELECT source_url FROM tender_documents d WHERE d.tender_id=i.tender_id AND d.digest=f.digest
                       ORDER BY (d.provenance='official_retrieval') DESC,d.imported_at,d.id LIMIT 1) d ON true
-        WHERE i.tender_id=:id AND i.classification='confirmed' AND i.item_key LIKE 'doc:%'
-          AND (NOT (f.findings ? 'matched_purchase_specifications') OR EXISTS (
-              SELECT FROM verified_equipment_destinations v WHERE v.tender_id=i.tender_id AND v.category_key=i.category_key))
+        LEFT JOIN (
+            SELECT tender_id,category_key,array_agg(region_key) AS regions
+            FROM verified_equipment_destinations WHERE tender_id=ANY(:ids) GROUP BY tender_id,category_key
+        ) matched USING (tender_id,category_key)
+        WHERE i.tender_id=ANY(:ids) AND i.classification='confirmed' AND i.item_key LIKE 'doc:%'
+          AND (NOT (f.findings ? 'matched_purchase_specifications') OR matched.regions IS NOT NULL)
         ORDER BY i.id
-    """), {"id": tender_id}).mappings().all()
-    regions = set(connection.execute(text("SELECT region_key FROM current_tender_regions WHERE tender_id=:id"),
-                                    {"id": tender_id}).scalars())
-    return [breakdown(row, regions) for row in rows]
+    """), {"ids": tender_ids}).mappings()
+    for row in rows:
+        item = breakdown(row, set(row["regions"] or ()))
+        item["category_key"] = row["category_key"]
+        result[row["tender_id"]].append(item)
+    return result
+
+
+def read_regional_quantities(connection, tender_id):
+    return regional_quantities_by_tender(connection, [tender_id])[tender_id]

@@ -32,7 +32,8 @@ TABLE_ATTRIBUTES = {"border": "1", "cellspacing": "0", "cellpadding": "0"}
 OBJECTION_NOTICE = re.compile(r"\b(?:proprietary|objections?|bid opening|award|evaluation)\b", re.I)
 ACCESSORY_ONLY = re.compile(r"\b(?:spare parts|accessories|batteries|consumables|probes|cables|circuits)\s+(?:for|of)\b", re.I)
 KICHHA_SATELLITE_TITLE = re.compile(
-    rf"{KICHHA}[ ,.-]+satellite cent(?:re|er)\b|\bsatellite cent(?:re|er)[ ,.-]+{KICHHA}", re.I,
+    rf"{KICHHA}[ ,.-]+satel{{1,2}}ite cent(?:re|er)\b"
+    rf"|\bsatel{{1,2}}ite cent(?:re|er)(?: of AIIMS)?(?: at)?[ ,.-]+{KICHHA}", re.I,
 )
 
 

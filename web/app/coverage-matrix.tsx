@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Panel, TextLink, safeSource } from "./dashboard-ui";
+import { Panel, TextLink, labelOf, safeSource } from "./dashboard-ui";
 
 type Cell = {
   region: string; region_key: string; equipment: string; equipment_key: string;
@@ -23,6 +23,22 @@ type RequiredSource = {
   discovery_methods: string[]; pagination_observed: boolean; document_route: boolean;
   primary_source_originals_saved: boolean; corrigendum_route: boolean; captcha_observed: boolean;
   last_successful_validation: string | null; limits: string[];
+  capabilities?: {
+    coverage_mode?: keyof typeof coverageLabels;
+    direct_opt_in?: boolean;
+    direct_enabled?: boolean;
+    search_configured: boolean;
+    buyer_scope_configured: boolean;
+    listing_state: string;
+    current_restriction: string | null;
+    archive_pages_completed: number;
+    routes: {
+      publisher: string; method: string; query: string; parent: string | null; url: string | null;
+      scope?: "geographic_proxy" | "related_buyer" | "exact_buyer";
+      status: string; last_successful_check: string | null; matches: number | null; listing_pages: number; limit: string;
+    }[];
+    tenders_with_evidence: Record<string, number>;
+  };
   method_checks: { method: string; last_successful_validation: string; pages_in_last_successful_scan: number }[];
 };
 type SourceMatrix = { rows: RequiredSource[]; basis: string; totals: Record<string, number> };
@@ -32,6 +48,8 @@ const automationLabels = {
   temporarily_unavailable: "Temporarily unavailable", no_relevant_route: "No relevant route found",
   not_implemented: "Unimplemented", user_disabled: "Excluded from automation",
 };
+const coverageLabels = { direct: "Direct listing", mirror: "Official mirror or alternate listing", manual: "Manual retrieval", opt_in: "Direct listing by opt-in" };
+const scopeLabels = { geographic_proxy: "Geographic discovery scope", related_buyer: "Wider publishing authority", exact_buyer: "Named buyer search" };
 const attention = new Set(["automated_partial", "manual_only", "permission_required", "temporarily_unavailable", "not_implemented"]);
 const scanDate = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
 
@@ -127,13 +145,34 @@ export function SourceRequirements() {
             <th scope="col">Saved tenders</th><th scope="col">Evidence routes</th><th scope="col">Last successful listing check</th>
           </tr></thead><tbody>{rows.map((source) => {
             const url = safeSource(source.url);
-            const manual = ["manual_only", "shared_publication", "permission_required", "temporarily_unavailable"].includes(source.classification);
+            const capabilities = source.capabilities;
+            const manual = capabilities?.coverage_mode === "manual" || capabilities?.coverage_mode === "opt_in" && !capabilities.direct_enabled
+              || ["manual_only", "shared_publication", "permission_required", "temporarily_unavailable"].includes(source.classification);
             return <tr key={source.key}>
               <th scope="row">{url ? <a href={url} target="_blank" rel="noreferrer">{source.name}</a> : source.name}<div>{source.group}</div></th>
               <td>{source.registered ? "Registered" : "Unregistered"} · {automationLabels[source.classification]}
+                {capabilities?.coverage_mode ? <div>{coverageLabels[capabilities.coverage_mode]}</div> : null}
                 {source.shared_with ? <div>Published through {data.rows.find((row) => row.key === source.shared_with)?.name || source.shared_with}</div> : null}
                 {source.captcha_observed ? <div>CAPTCHA observed on a checked route</div> : null}</td>
               <td>{source.discovery_methods.join(" · ") || "No dedicated automated listing"}
+                {capabilities ? <details>
+                  <summary>Listing access and alternative routes</summary>
+                  <p>{labelOf(capabilities.listing_state)}{capabilities.current_restriction ? ` · ${labelOf(capabilities.current_restriction)}` : ""} · {capabilities.archive_pages_completed} saved archive pages</p>
+                  {capabilities.direct_enabled !== undefined ? <p>Direct listing {capabilities.direct_enabled ? "enabled" : "disabled"}{capabilities.coverage_mode === "opt_in" ? ` · Opt-in ${capabilities.direct_opt_in ? "on" : "off"}` : ""}</p> : null}
+                  <p>{capabilities.search_configured ? "Search configured" : "Manual discovery"}{capabilities.buyer_scope_configured ? " · Reviewed buyer or consignee search" : ""}</p>
+                  {capabilities.routes.length ? <ul>
+                    {capabilities.routes.map((route) => {
+                      const url = safeSource(route.url);
+                      return <li key={JSON.stringify([route.publisher, route.method, route.query, route.parent])}>
+                        <strong>{url ? <a href={url} target="_blank" rel="noreferrer">{labelOf(route.publisher)}</a> : labelOf(route.publisher)} · {route.query}</strong>
+                        <div>{labelOf(route.method)} · {labelOf(route.status)}{route.last_successful_check ? ` · ${scanDate.format(new Date(route.last_successful_check))} IST` : ""}</div>
+                        {route.scope ? <div>{scopeLabels[route.scope]}</div> : route.publisher === "gem" && route.method === "consignee" ? <div>Geographic discovery scope</div> : null}
+                        {route.matches !== null ? <div>{route.matches} saved exact buyer observations</div> : null}
+                        <div>{route.limit}</div>
+                      </li>;
+                    })}
+                  </ul> : null}
+                </details> : null}
                 {source.scan_scope && source.scan_started_at ? <div>{source.scan_scope.replaceAll("_", " ")} scan · {scanDate.format(new Date(source.scan_started_at))} IST · {source.completed_pages} of {source.expected_pages} pages checked · {source.remaining_pages} remaining</div> : null}
                 <div>{source.pagination_observed ? "Pagination validated" : "No saved pagination check"}</div>
                 {source.method_checks.length ? <details><summary>Checks by listing method</summary><ul>
@@ -153,7 +192,12 @@ export function SourceRequirements() {
               <td>{source.candidates} candidates · {source.confirmed_equipment} confirmed equipment · {source.verified_active} verified active</td>
               <td>{source.document_route ? "Reviewed original route" : "Manual evidence"}
                 {source.primary_source_originals_saved ? <div>Official original saved on a tender attributed to this source</div> : null}
-                {source.corrigendum_route ? <div>Supported corrigendum checks</div> : null}</td>
+                {source.corrigendum_route ? <div>Supported corrigendum checks</div> : null}
+                {source.capabilities && Object.keys(source.capabilities.tenders_with_evidence).length ? <details>
+                  <summary>Evidence saved on attributed tenders</summary>
+                  <ul>{Object.entries(source.capabilities.tenders_with_evidence).map(([field, total]) =>
+                    <li key={field}>{labelOf(field)} · {total}</li>)}</ul>
+                </details> : null}</td>
               <td>{source.last_successful_validation ? `${scanDate.format(new Date(source.last_successful_validation))} IST` : "No completed listing checkpoint"}
                 {source.last_error ? <div>{source.last_error}</div> : null}
                 {source.next_action ? <div>{source.next_action}</div> : null}</td>

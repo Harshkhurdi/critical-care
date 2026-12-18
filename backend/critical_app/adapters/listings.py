@@ -29,16 +29,19 @@ CATEGORIES = {
 GEM_ISSUER_REFERENCE = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}", re.I)
 NIC_ISSUER_REFERENCE = re.compile(r"(?<![\w-])[0-9]{4}_[A-Z][A-Z0-9]{1,12}_[0-9]{3,12}_[0-9]{1,3}(?![\w-])", re.I)
 JAMMU_PROCUREMENT_PUBLISHERS = ("gmc-kathua", "gmc-anantnag", "gmc-srinagar", "gmc-baramulla", "nhm-jk")
+HIMALAYAN_PROCUREMENT_PUBLISHERS = ("rpgmc-tanda", "hnbumu")
 GEM_ID_PUBLISHERS = (
     "gem", "gem-global", "aiims-bilaspur", "hll", "icmr", "hites", "aiims-jammu",
-    "gmc-almora", *JAMMU_PROCUREMENT_PUBLISHERS,
+    "gmc-almora", *JAMMU_PROCUREMENT_PUBLISHERS, *HIMALAYAN_PROCUREMENT_PUBLISHERS,
 )
 NIC_PUBLICATIONS = {
     "central-jammu": ("cppp", "cppp-epublish", "jk-etenders", "aiims-jammu", *JAMMU_PROCUREMENT_PUBLISHERS),
     "uttarakhand": ("uttarakhand-etenders", "gmc-almora"),
 }
 NIC_REALMS = {source: name for name, members in NIC_PUBLICATIONS.items() for source in members}
-INSTITUTIONAL_LEGAL_PUBLISHERS = ("aiims-jammu", "gmc-almora", *JAMMU_PROCUREMENT_PUBLISHERS)
+INSTITUTIONAL_LEGAL_PUBLISHERS = (
+    "aiims-jammu", "gmc-almora", "hll", *JAMMU_PROCUREMENT_PUBLISHERS, *HIMALAYAN_PROCUREMENT_PUBLISHERS,
+)
 
 INSTITUTION_EXCLUSION = re.compile(
     r"(?:aiims|all india institute of medical sciences).{0,90}(?:jammu|vijaypur)"
@@ -144,12 +147,17 @@ class ListingAdapter:
         body = public_get(page.url, content_type="text/html", limit=HTML_LIMIT)
         try:
             with measure("listing_parsing", len(body)):
-                notices = self.parser(body.decode("utf-8-sig"), page)
+                html = body.decode("utf-8-sig")
+                notices = self.parser(html, page)
+                followups = self.listing_followups(html, page)
         except ValueError:
             if has_captcha(body.decode("utf-8", errors="replace")):
                 raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.") from None
             raise FetchError("PARSE_ERROR", "The source no longer matches the expected listing.") from None
-        return FetchedPage(notices, len(body), sha256(body).hexdigest(), page)
+        return FetchedPage(notices, len(body), sha256(body).hexdigest(), page, followups)
+
+    def listing_followups(self, html: str, page: PageSpec) -> tuple[PageSpec, ...]:
+        return ()
 
     def persist(self, connection: Connection, result: FetchedPage) -> PersistedPage:
         if not self.accepts_page(result.page):

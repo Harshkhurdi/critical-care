@@ -24,8 +24,9 @@ from critical_app.document_extract import (
 from critical_app.processing_metrics import measure
 
 
-PREVIOUS_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-1"
-OCR_RECOVERY_VERSION = "attachment-pdf-ocr-2"
+ARCHIVED_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-1"
+PREVIOUS_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-2"
+OCR_RECOVERY_VERSION = "attachment-pdf-ocr-3"
 LEGACY_LAYOUTS = {"official-layout-8", "official-layout-9", "official-layout-10", "official-layout-11"}
 READ_PAGE_STATUSES = {"blank", "native_text", "ocr", "previous_ocr"}
 PAGE_TEXT_LIMIT = 16_000
@@ -363,6 +364,10 @@ def recover_attachment_pdf(
         for index, page in enumerate(islice(pdf, MAX_PAGES), 1):
             record = cached.get(index)
             previous_page = legacy.get(index)
+            if record and record.get("reason") == "ocr_language_data_unavailable" and languages:
+                # The operator may have installed the local language pack since
+                # the last attempt. Successful page checkpoints are immutable.
+                record = None
             if not record and previous_page and previous_page["status"] in READ_PAGE_STATUSES:
                 record = previous_page
             if not record:
@@ -385,4 +390,6 @@ def recover_attachment_pdf(
         "embedded_files": embedded_files, "repaired_pdf": repaired,
         "available_ocr_languages": list(languages),
         "pages_ocr_attempted": attempted,
+        "resumable": not complete or any(record.get("reason") == "ocr_language_data_unavailable"
+                                          for record in records),
     }

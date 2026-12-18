@@ -10,9 +10,16 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from critical_app.adapters.gem import REGIONAL_GEM_STATES as REGIONAL_GEM_STATES
+from critical_app.adapters.hites import API_HOST as HITES_API_HOST, LISTING_URLS as HITES_LISTING_URLS
+from critical_app.adapters.hites import PUBLIC_HOST as HITES_PUBLIC_HOST
 from critical_app.adapters.hll import ARCHIVE as HLL_ARCHIVE, ARCHIVE_FOLLOWUP_BATCH, PAGES as HLL_PAGES
+from critical_app.adapters.hll import current_position as hll_position
 from critical_app.adapters.punjab_institutions import ICMR_ADAPTER
+from critical_app.adapters.types import PageSpec
 from critical_app.database import database_engine
+from critical_app.portal_route_policy import operation_hold_key_sql, route_block_code_sql
+from critical_app.source_capabilities import DIRECT_OPT_IN_SOURCES
 
 NUMBERED_TENDER_PAGES = {
     key: {(page.key, page.url): page.number - 1 for page in pages}
@@ -47,11 +54,31 @@ def adapters():
     return ADAPTERS
 
 
+def scan_request_host(source_key, page):
+    if source_key == 'hites' and page.url in HITES_LISTING_URLS:
+        return HITES_API_HOST
+    return urlsplit(page.url).hostname
+
+
+def hites_api_listing_sql(page='p'):
+    current, archive = HITES_LISTING_URLS
+    return f"({page}.source_key='hites' AND {page}.url IN ('{current}','{archive}'))"
+
+
+def scan_request_host_sql(page='p'):
+    return f"(CASE WHEN {hites_api_listing_sql(page)} THEN '{HITES_API_HOST}' ELSE {page}.host END)"
+
+
+def legacy_hites_gate_sql(page='p'):
+    # Old HITES access failures were recorded against the public page's host.
+    return f"LEFT JOIN scan_hosts legacy ON legacy.host='{HITES_PUBLIC_HOST}' AND {hites_api_listing_sql(page)}"
+
+
+def scan_block_code_sql():
+    return f"coalesce({route_block_code_sql()}, {route_block_code_sql(host_alias='legacy')})"
+
+
 MODES = ('quick','deep','comprehensive','verify')
-REGIONAL_GEM_STATES = {
-    'punjab': 'PUNJAB', 'chandigarh': 'CHANDIGARH', 'himachal-pradesh': 'HIMACHAL PRADESH',
-    'jammu-and-kashmir': 'JAMMU & KASHMIR', 'haryana': 'HARYANA', 'uttarakhand': 'UTTARAKHAND',
-}
 
 HITES_REGION_TERMS = {
     'punjab': {'bathinda', 'mohali', 'sas-nagar', 'mullanpur', 'new-chandigarh', 'sangrur',
@@ -68,7 +95,12 @@ def mode_plans(conn, mode):
     registry = adapters()
     plans = {}
     deep_has_extra_pages = False
-    for key, in conn.execute('SELECT key FROM sources ORDER BY key'):
+    for key, in conn.execute("""
+        SELECT key FROM sources
+        WHERE status NOT IN ('user_disabled','permission_required','manual_only')
+          AND (key<>ALL(%s) OR direct_opt_in)
+        ORDER BY key
+    """, (sorted(DIRECT_OPT_IN_SOURCES),)):
         adapter = registry.get(key)
         if not adapter:
             continue
@@ -83,6 +115,7 @@ def mode_plans(conn, mode):
                 planner = getattr(adapter, 'plan_comprehensive', planner)
             if planner is not None:
                 expanded = planner()
+                deep_has_extra_pages = deep_has_extra_pages or (bool(expanded) and getattr(adapter, 'deep_followups', False))
                 if getattr(adapter, 'deep_replaces_quick', False) and expanded:
                     pages = list(expanded)
                     deep_has_extra_pages = deep_has_extra_pages or pages != quick
@@ -121,18 +154,28 @@ def mode_options(conn):
     return options
 
 
-def regional_scan_plan(conn, regions):
+def regional_scan_plan(conn, regions, *, plans=None):
     from critical_app.adapters import gem
 
-    allowed = {key for key, in conn.execute('SELECT key FROM sources WHERE region=ANY(%s)', (list(regions),))}
-    plans = mode_plans(conn, 'comprehensive')
+    regions = set(regions)
+    allowed = {key for key, in conn.execute('SELECT key FROM sources WHERE region=ANY(%s)', (sorted(regions),))}
+    if plans is None:
+        plans = mode_plans(conn, 'comprehensive')
+    # These shared sources carry both regional and nationwide searches. Apply their
+    # own scope even if the catalog assigns a regional label to either publisher.
+    allowed.difference_update({'gem', 'hites'})
     regional = {key: pages for key, pages in plans.items() if key in allowed}
-    states = {REGIONAL_GEM_STATES[key] for key in regions}
     pages = []
+    submitted = set()
     for page in plans.get('gem', ()):
         position = gem.GeMAdapter.regional_position(page)
-        if position and position[0].form in {'buyer-state', 'consignee'} and position[0].parent in states:
+        if position is None:
+            continue
+        query, _, begin, end, ordinal = position
+        identity = (query.form, query.parent, query.value, begin, end, ordinal)
+        if regions.intersection(query.applicable_regions) and identity not in submitted:
             pages.append(page)
+            submitted.add(identity)
     if pages:
         regional['gem'] = pages
     terms = set().union(*(HITES_REGION_TERMS[key] for key in regions))
@@ -152,17 +195,29 @@ def start_scan(conn, mode='quick', *, page_plan=None, reconciles=None):
     plans = mode_plans(conn, mode) if page_plan is None else page_plan
     if not any(plans.values()):
         raise ScanConflict('No supported page work is currently available for this scan mode.')
+    requested_opt_in = sorted(key for key in DIRECT_OPT_IN_SOURCES if plans.get(key))
+    if requested_opt_in and conn.execute("""
+        SELECT FROM sources WHERE key=ANY(%s) AND
+            (NOT direct_opt_in OR status IN ('user_disabled','permission_required','manual_only'))
+    """, (requested_opt_in,)).fetchone():
+        raise ScanConflict('Direct retrieval has not been enabled and approved for the requested source.')
     scan_id, = conn.execute("INSERT INTO scans(mode,status,reconciles_scan_id) VALUES (%s,'queued',%s) RETURNING id", (mode,reconciles)).fetchone()
     for key, in sources:
         pages = plans.get(key, [])
         conn.execute('INSERT INTO scan_sources VALUES (%s,%s,%s)', (scan_id, key, bool(pages)))
         for page in pages:
-            host = urlsplit(page.url).hostname
+            host = scan_request_host(key, page)
             conn.execute('INSERT INTO scan_hosts(host) VALUES (%s) ON CONFLICT DO NOTHING', (host,))
-            conn.execute('''INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host,status,error_code,detail)
-                SELECT %s,%s,%s,%s,%s,h.host, CASE WHEN block_code IS NULL THEN 'pending' ELSE 'failed' END,
-                    block_code, CASE WHEN block_code IS NOT NULL THEN 'This portal requires manual attention before automated retrieval.' END
-                FROM scan_hosts h WHERE h.host=%s''', (scan_id, key, page.key, page.number, page.url, host))
+            conn.execute(f'''INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host,status,error_code,detail)
+                SELECT %s,p.source_key,p.page_key,%s,p.url,h.host,
+                    CASE WHEN access.code IS NULL THEN 'pending' ELSE 'failed' END,
+                    access.code,
+                    CASE WHEN access.code IS NOT NULL THEN 'This listing requires manual attention before automated retrieval.' END
+                FROM scan_hosts h
+                CROSS JOIN (VALUES (%s::text,%s::text,%s::text)) p(source_key,page_key,url)
+                {legacy_hites_gate_sql()}
+                CROSS JOIN LATERAL (SELECT {scan_block_code_sql()} AS code) access
+                WHERE h.host=%s''', (scan_id, page.number, key, page.key, page.url, host))
     event(conn, scan_id, 'scan_created', f'Queued the known pages of supported {mode} listings.')
     settle(conn, scan_id, 'queued')
     return scan_id
@@ -194,16 +249,42 @@ def settle(conn, scan_id, previous):
                   else 'The run stopped with unfinished pages. See source diagnostics.')
 
 
-PAGE_ROWS = '''SELECT p.source_key,p.page_key AS key,p.page_number AS number,p.url,p.status,p.attempts,
+def retry_listing_sql():
+    """Retry a transient failure or an exact scoped refusal once its gate allows access."""
+    return f"""(p.status='failed'
+        AND NOT (p.source_key='hites' AND p.error_code IS NOT DISTINCT FROM 'RESULT_SET_CHANGED')
+        AND (
+            p.retryable
+            OR (coalesce(p.error_code,'') IN ('CAPTCHA_REQUIRED','ACCESS_DENIED') AND (
+                h.block_code IS NOT DISTINCT FROM p.error_code
+                OR legacy.block_code IS NOT DISTINCT FROM p.error_code
+                OR (coalesce(p.http_status,200) IN (200,403) AND EXISTS (
+                    SELECT FROM portal_listing_holds prior
+                    WHERE prior.host IN (h.host,legacy.host) AND prior.source_key=p.source_key
+                      AND {operation_hold_key_sql('prior', 'p.page_key')} AND prior.url=p.url
+                      AND prior.method=scan_listing_method(p.source_key,p.page_key)
+                ))
+            ))
+        )
+        AND coalesce(p.retry_at<=now(),true) AND coalesce(greatest(h.next_allowed,legacy.next_allowed)<=now(),true))"""
+
+
+PAGE_ROWS = f'''SELECT p.source_key,p.page_key AS key,p.page_number AS number,p.url,p.status,p.attempts,
     p.candidates,p.observation_count,p.byte_length,p.completed_at,p.error_code,p.detail,p.http_status,p.retry_at,
     p.last_attempt,p.parser_version,p.content_fingerprint,p.tender_ids,p.drift,p.listing_members,
     p.reported_results,p.scope_limit,
-    (p.status='failed' AND p.retryable AND h.block_code IS NULL AND
-       (p.retry_at IS NULL OR p.retry_at <= now()) AND (h.next_allowed IS NULL OR h.next_allowed <= now())) AS can_retry,
-    (p.status IN ('paused','deferred') AND h.block_code IS NULL
-       AND NOT EXISTS (SELECT 1 FROM scan_pages held WHERE held.host=p.host
+    (access.allowed AND {retry_listing_sql()}) AS can_retry,
+    (p.status IN ('paused','deferred') AND access.allowed
+       AND NOT EXISTS (SELECT 1 FROM scan_pages held WHERE {scan_request_host_sql('held')}={scan_request_host_sql()}
            AND held.status='failed' AND held.retry_at>now())) AS can_continue,
-    h.block_code FROM scan_pages p JOIN scan_hosts h ON p.host=h.host
+    {scan_block_code_sql()} AS block_code,
+    NOT access.enabled AS source_restricted
+    FROM scan_pages p JOIN sources s ON s.key=p.source_key
+    LEFT JOIN scan_hosts h ON h.host={scan_request_host_sql()}
+    {legacy_hites_gate_sql()}
+    CROSS JOIN LATERAL (SELECT s.status NOT IN ('user_disabled','permission_required','manual_only')
+        AND (s.key<>ALL(%s) OR s.direct_opt_in) AS enabled) policy
+    CROSS JOIN LATERAL (SELECT {scan_block_code_sql()} IS NULL AND policy.enabled AS allowed, policy.enabled) access
     WHERE p.scan_id=%s ORDER BY p.source_key,p.page_number'''
 
 
@@ -257,7 +338,7 @@ def read_scan(conn, scan_id=None):
             return {'scan': None}
         scan_id = scan['id']
         pages = defaultdict(list)
-        for row in cur.execute(PAGE_ROWS, (scan_id,)):
+        for row in cur.execute(PAGE_ROWS, (sorted(DIRECT_OPT_IN_SOURCES), scan_id)):
             pages[row['source_key']].append(row)
         records = cur.execute('''SELECT s.key,s.name,s.url FROM scan_sources ss JOIN sources s ON s.key=ss.source_key
             WHERE ss.scan_id=%s ORDER BY ss.supported DESC,s.name''', (scan_id,)).fetchall()
@@ -266,11 +347,13 @@ def read_scan(conn, scan_id=None):
             (mode<>'reconcile' OR status IN ('queued','running','paused'))) AS changed''', (scan['started_at'],)).fetchone()['changed']
         covered = {row['source_key'] for row in cur.execute('''SELECT DISTINCT p.source_key FROM scan_pages p JOIN scans s
             ON s.id=p.scan_id WHERE s.mode='reconcile' AND s.started_at>%s AND s.status<>'cancelled' ''', (scan['started_at'],))}
+        restarted = cur.execute("""SELECT EXISTS (
+            SELECT 1 FROM scans s JOIN scan_pages p ON p.scan_id=s.id
+            WHERE s.reconciles_scan_id=%s AND s.status<>'cancelled' AND p.source_key='hites'
+        ) AS present""", (scan_id,)).fetchone()['present']
         latest = cur.execute('SELECT id FROM scans ORDER BY started_at DESC LIMIT 1').fetchone()['id']
         other_active = cur.execute("""SELECT EXISTS(SELECT FROM scans WHERE id<>%s
             AND status IN ('queued','running','paused')) AS present""", (scan_id,)).fetchone()['present']
-        unavailable_hosts = {row['host'] for row in cur.execute('''SELECT host FROM scan_hosts WHERE block_code IS NOT NULL
-            OR next_allowed>clock_timestamp() OR lease_until>clock_timestamp()''')}
         registry = adapters()
         for source in sources:
             adapter = registry.get(source['key'])
@@ -279,12 +362,17 @@ def read_scan(conn, scan_id=None):
             quick = adapter.plan() if adapter else []
             source['rescan_pages'] = len(quick)
             source['can_rescan'] = (bool(quick) and latest == scan_id and scan['status'] in ('completed','cancelled')
-                                    and all(urlsplit(page.url).hostname not in unavailable_hosts for page in quick))
+                                    and all(_available_listing(cur, source['key'], page) for page in quick))
             source.update(page_location_evidence(source['key'], source['pages']))
             reconcile = reconciliation_plan(source)
             source['reconciliation_pages'] = [{'key':p.key,'number':p.number,'url':p.url} for p in reconcile]
-            source['can_reconcile'] = (bool(reconcile) and scan['status'] == 'completed' and not superseded
-                                       and source['key'] not in covered and not any(p['block_code'] for p in source['pages']))
+            drift_restart = source['key'] == 'hites' and bool(hites_reconciliation_pages(source))
+            if drift_restart:
+                eligible = scan['status'] in ('completed','partial','failed') and not restarted and not other_active
+            else:
+                eligible = scan['status'] == 'completed' and not superseded and source['key'] not in covered
+            source['can_reconcile'] = (eligible and bool(reconcile)
+                                       and all(_available_listing(cur, source['key'], page) for page in reconcile))
         events = cur.execute('''SELECT at,source_key,page_number,kind,detail,error_code,http_status,attempt,retry_at
             FROM scan_events WHERE scan_id=%s ORDER BY id DESC LIMIT 100''', (scan_id,)).fetchall()
     return {'scan': {**scan, 'sources': sources, 'events': events,
@@ -326,8 +414,10 @@ def scan_action(conn, scan_id: UUID, action: str, source_key: str | None):
         return fresh_id
     if action == 'reconcile_source':
         followup_id = start_scan(conn, 'reconcile', page_plan={source_key:reconciliation_plan(target)}, reconciles=scan_id)
-        event(conn, followup_id, 'reconciliation_started',
-              f'Checking only changed listing pages and their necessary overlap from scan {scan_id}.', source=source_key)
+        detail = (f'Restarting the changed HITES searches from their current base pages. Parent scan {scan_id}.'
+                  if source_key == 'hites' and hites_reconciliation_pages(target)
+                  else f'Checking only changed listing pages and their necessary overlap from scan {scan_id}.')
+        event(conn, followup_id, 'reconciliation_started', detail, source=source_key)
         return followup_id
     if action == 'cancel':
         conn.execute("""UPDATE scan_pages SET status='cancelled',lease_token=NULL,lease_until=NULL,worker_id=NULL
@@ -346,7 +436,7 @@ def scan_action(conn, scan_id: UUID, action: str, source_key: str | None):
                 eligible = (action == 'resume' and page['status'] == 'paused'
                             or action == 'resume_source' and (page['can_retry'] or page['can_continue'])
                             or action in ('retry_failed','retry_source') and page['can_retry'])
-                if eligible:
+                if eligible and not page['source_restricted']:
                     conn.execute("""UPDATE scan_pages SET status='pending',error_code=NULL,detail=NULL,http_status=NULL,
                         retryable=false,retry_at=NULL WHERE scan_id=%s AND source_key=%s AND page_key=%s""",
                                  (scan_id, source['key'], page['key']))
@@ -481,6 +571,8 @@ def compare_members(before, after, previous_scan):
 
 
 def listing_position(source_key, page_key, url):
+    if source_key == 'hll' and (number := hll_position(url)) and page_key == f'tenders-{number}':
+        return (source_key, 'tenders'), number - 1
     # Public forms and session pagers can reuse a single URL for every result page.
     if source_key == 'hites':
         match = re.fullmatch(r'(current|archive:[a-z0-9-]+):page:([1-9][0-9]{0,3}):[a-f0-9]{64}', page_key)
@@ -497,6 +589,8 @@ def listing_position(source_key, page_key, url):
         return (source_key, 'tenders'), numbered_position
     query, separator, ordinal = page_key.rpartition(':')
     if separator and ordinal.isascii() and ordinal.isdigit():
+        if source_key == 'bps-gmc' and query == 'procurement-news' and 1 <= int(ordinal) <= 9999:
+            return (source_key, query, url), int(ordinal) - 1
         if source_key == 'skims' and query in {'imports', 'purchase-i', 'purchase-ii'}:
             return (source_key, query), int(ordinal) - 1
         if ((source_key == 'gem' and query.startswith('deep:'))
@@ -546,6 +640,10 @@ def page_location_evidence(source_key, pages):
 
 def reconciliation_plan(source):
     pages = source['pages']
+    if source['key'] == 'hites':
+        restart = hites_reconciliation_pages(source)
+        if restart:
+            return restart
     changes = [p for p in pages if p['status']=='completed' and p['drift']]
     if not changes:
         return []
@@ -556,7 +654,6 @@ def reconciliation_plan(source):
     if hasattr(adapter,'plan_deep'):
         supported.update((p.key,p) for p in adapter.plan_deep())
     if hasattr(adapter,'accepts_page'):
-        from critical_app.adapters import PageSpec
         for saved in pages:
             page = PageSpec(saved['key'], saved['number'], saved['url'])
             if adapter.accepts_page(page):
@@ -588,3 +685,30 @@ def reconciliation_plan(source):
                         if related and (related.url,related.number,adapter.parser_version)==(sibling['url'],sibling['number'],sibling['parser_version']):
                             selected[related.key] = related
     return sorted(selected.values(), key=lambda p:p.number)
+
+
+def hites_reconciliation_pages(source):
+    adapter = adapters().get('hites')
+    if adapter is None:
+        return []
+    bases = {
+        base for page in source['pages']
+        if page['status'] == 'failed' and page['error_code'] == 'RESULT_SET_CHANGED'
+        and (base := adapter.reconciliation_base(PageSpec(page['key'], page['number'], page['url']))) is not None
+    }
+    return sorted(bases, key=lambda page: page.number)
+
+
+def _available_listing(cursor, source_key, page):
+    row = cursor.execute(f"""
+        SELECT coalesce(greatest(h.next_allowed,legacy.next_allowed) <= now(),true)
+            AND coalesce(greatest(h.lease_until,legacy.lease_until) <= now(),true)
+            AND {scan_block_code_sql()} IS NULL AND s.status NOT IN ('user_disabled','permission_required','manual_only')
+            AND (s.key<>ALL(%s) OR s.direct_opt_in) AS allowed
+        FROM sources s
+        CROSS JOIN (VALUES (%s::text,%s::text,%s::text)) p(source_key,page_key,url)
+        LEFT JOIN scan_hosts h ON h.host=%s
+        {legacy_hites_gate_sql()}
+        WHERE s.key=p.source_key
+    """, (sorted(DIRECT_OPT_IN_SOURCES), source_key, page.key, page.url, scan_request_host(source_key, page))).fetchone()
+    return bool(row and row['allowed'])

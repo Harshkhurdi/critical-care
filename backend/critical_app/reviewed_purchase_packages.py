@@ -20,6 +20,9 @@ VIJAYPUR_SPEC_EXCERPT = "Technical Specifications of High End Multi Para Monitor
 
 def without_package_binding(findings):
     """Rebuild from extraction facts before rechecking tender-scoped document associations."""
+    if base := findings.get("reviewed_original_base"):
+        findings = {**findings, **base}
+        findings.pop("reviewed_original_base")
     if "matched_purchase_specifications" not in findings:
         return findings
     original = deepcopy(findings)

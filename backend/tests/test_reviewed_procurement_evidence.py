@@ -34,3 +34,33 @@ def test_reviewed_gem_packages_gate_items_and_delivery_on_official_links(monkeyp
     raipur = resolve(None, parent, original, RAIPUR_REFERENCE, RAIPUR_ORIGINAL)
     assert [(i["category"], i["quantity"]) for i in raipur["items"]] == [("PATIENT_MONITORS", 20)]
     assert not raipur["destinations"]
+
+
+def test_historical_evidence_is_bound_to_exact_listing_and_deadline_page():
+    from critical_app.reviewed_originals import HISTORICAL_ORIGINALS
+    from critical_app.auto_verify_sources import indian_deadline, document_route
+    from datetime import date
+    jammu = [r for r in HISTORICAL_ORIGINALS if r.source == "aiims-jammu"]
+    assert len(jammu) == 12
+    assert len({r.digest for r in HISTORICAL_ORIGINALS}) == len(HISTORICAL_ORIGINALS)
+    for record in HISTORICAL_ORIGINALS:
+        if record.source == "aiims-jammu":
+            from critical_app.adapters.aiims_jammu import document_route as archived_route
+            assert archived_route(record.url) == (record.url, "pdf")
+            assert document_route(record.url) is None
+        else:
+            assert document_route(record.url) == (record.url, "pdf")
+        day, _ = indian_deadline(record.original_deadline)
+        assert day and day < date(2026, 12, 11)
+        tender = {"source_key": record.source, "official_id": record.listing_id,
+                  "url": record.url, "verified_reference": None}
+        step = {"kind": "document", "url": record.url}
+        assert matching_reviewed_original(tender, step, record.digest) == record
+        for field in ("url", "source_key", "official_id", "verified_reference"):
+            assert matching_reviewed_original({**tender, field: "other"}, step, record.digest) is None
+        assert matching_reviewed_original(tender, {**step, "url": record.url + "1"}, record.digest) is None
+    assert all(not r.lines and not r.destination and "handwritten date" in r.deadline_page for r in jammu)
+    karnal = next(r for r in HISTORICAL_ORIGINALS if r.listing_id == "d242cddbebc968ef")
+    assert karnal.lines == (("Defibrillator with recorder and Monitor", "DEFIBRILLATORS", 20),)
+    assert karnal.deadline_page.startswith("Page 5") and karnal.delivery_page.startswith("Page 4")
+    assert all(not r.destination for r in HISTORICAL_ORIGINALS if r.source == "hll")

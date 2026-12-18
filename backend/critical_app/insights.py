@@ -95,6 +95,11 @@ def processing_stages(conn, parameters):
                 WHEN 'extract_pdf' THEN 'pdf_extraction' WHEN 'extract_spreadsheet' THEN 'spreadsheet_extraction'
                 WHEN 'persist' THEN 'database_persistence' END,1,success,attempt,duration_ms*1000,byte_length
             FROM attachment_measurements
+            UNION ALL
+            SELECT started_at,'verification_queue_wait',1,true,1,
+                (extract(epoch FROM started_at-created_at)*1000000)::bigint,NULL::bigint
+            FROM verification_jobs WHERE started_at>=created_at
+                AND started_at>=greatest(:since,now()-interval '30 days')
         )
         SELECT stage,min(measured_at) AS first_measured_at,max(measured_at) AS last_measured_at,
             sum(calls) AS calls,coalesce(sum(calls) FILTER (WHERE NOT success),0) AS failures,
@@ -151,7 +156,9 @@ def read_insights(conn: Connection, days: int) -> TenderInsights:
     period = conn.execute(text("""
         SELECT now() - make_interval(days => :days) AS since, now() AS as_of
     """), {"days": days}).mappings().one()
-    parameters = {"since": period["since"]}
+    tender_register = read_tender_register(conn, period["as_of"])
+    active_ids = [row.key for row in tender_register if row.effective_procurement_status == "verified_active"]
+    parameters = {"since": period["since"], "active_ids": active_ids}
 
     sources = conn.execute(text("""
         WITH discoveries AS (
@@ -159,7 +166,8 @@ def read_insights(conn: Connection, days: int) -> TenderInsights:
             WHERE t.first_seen >= :since AND t.first_seen <= now() AND t.review_state <> 'excluded'
             GROUP BY t.source_key
         ), active AS (
-            SELECT source_key, count(*) AS total FROM active_tenders GROUP BY source_key
+            SELECT source_key, count(*) AS total FROM tenders
+            WHERE id=ANY(CAST(:active_ids AS uuid[])) GROUP BY source_key
         ), scan_results AS (
             SELECT p.source_key, count(*) AS planned_pages,
                 count(*) FILTER (WHERE p.status='completed') AS completed_pages,
@@ -180,7 +188,7 @@ def read_insights(conn: Connection, days: int) -> TenderInsights:
     """), parameters).mappings().all()
 
     awaiting_ids = [
-        tender.key for tender in read_tender_register(conn) if tender.primary_disposition == "awaiting_verification"
+        tender.key for tender in tender_register if tender.primary_disposition == "awaiting_verification"
     ]
     verification = conn.execute(text("""
         WITH work AS (

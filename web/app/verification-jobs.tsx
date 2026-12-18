@@ -23,9 +23,20 @@ const stageLabels = {
   bilaspur_listing: "AIIMS Bilaspur listing",
   rishikesh_listing: "AIIMS Rishikesh listing",
   gem_status: "GeM ongoing status and corrigenda",
+  gte_status: "Global tender status",
+  gem_cancellation: "GeM cancellation",
+  ra_status: "Reverse auction status",
+  chamba_submission: "Chamba submission window",
+  hll_listing: "HLL listing",
+  jammu_listing: "AIIMS Jammu institutional listing",
 } as const;
 type StageState = State | "excluded" | "not_reached";
 type Stage = { kind: keyof typeof stageLabels; state: StageState; code: string | null; detail: string };
+type RecoveryStage = {
+  step_id: number | null; kind: keyof typeof stageLabels; source_key: string; host: string | null;
+  retry_eligible: boolean; reason: string; required_action: string; alternative_hosts: string[];
+  transient_attempts: number; next_allowed: string | null;
+};
 type Job = {
   id: number; tender_id: string; action: Action; state: State; reason: string | null;
   created_at: string; started_at?: string | null; finished_at?: string | null;
@@ -35,6 +46,7 @@ type Snapshot = {
   jobs: Job[];
   counts: Partial<Record<State, number>>;
   summary?: { eligible: number; pending: number; running: number };
+  recovery_stages?: RecoveryStage[];
 };
 const recoveryLabels = {
   retryable_stage: "Eligible for an unfinished-stage retry",
@@ -80,6 +92,24 @@ function JobStages({ job }: { job: Job }) {
       </div>)}
     </dl>
     {job.steps_truncated ? <p>Showing the first {job.steps.length} stages.</p> : null}
+  </details>;
+}
+
+function RecoveryStages({ stages }: { stages: RecoveryStage[] }) {
+  const eligible = stages.filter((stage) => stage.retry_eligible).length;
+  return <details>
+    <summary>Unfinished checks ({stages.length}) · {eligible} eligible</summary>
+    <ul className="verification-job-list">{stages.map((stage, index) => <li key={stage.step_id ?? `new-${index}`}>
+      <div>
+        <strong>{stageLabels[stage.kind] ?? labelOf(stage.kind)}</strong>
+        <p>{stage.host ?? labelOf(stage.source_key)} · {labelOf(stage.reason)}</p>
+        <p>{stage.required_action}</p>
+        {stage.transient_attempts ? <p>Temporary failures recorded · {stage.transient_attempts}</p> : null}
+        {stage.next_allowed ? <p>Request interval ends {timeFormat.format(new Date(stage.next_allowed))} IST</p> : null}
+        {stage.alternative_hosts.length ? <p>Other published sources · {stage.alternative_hosts.join(", ")}</p> : null}
+      </div>
+      <Badge tone={stage.retry_eligible ? "ok" : "neutral"}>{stage.retry_eligible ? "Eligible" : "Deferred"}</Badge>
+    </li>)}</ul>
   </details>;
 }
 
@@ -177,7 +207,10 @@ export function VerificationJobs({ tenderId, tenderLabels, onFinished }: {
     <div className="verification-job-actions">
       {(tenderId ? singleActions : batchActions).map((action) => <button key={action} className="button" type="button"
         disabled={Boolean(busy)} onClick={() => void enqueue(action)}>{busy === action ? "Queuing…" : labels[action]}</button>)}
-      {!tenderId ? <a className="text-link" href="/backend/verification/gaps">Verification gap report</a> : null}
+      {!tenderId ? <a className="text-link" href="/backend/verification/gaps?include_inventory=true"
+        download="criticalcare-verification-gaps.json">Verification gap report</a> : null}
+      {tenderId && snapshot?.summary?.eligible ? <button className="button" type="button"
+        disabled={Boolean(busy)} onClick={() => void enqueue("verify_eligible")}>Run eligible checks</button> : null}
     </div>
     {message ? <p className="verification-job-message" role={message.error ? "alert" : "status"}>{message.text}</p> : null}
     {readError ? <div className="verification-job-message" role="status">
@@ -185,6 +218,7 @@ export function VerificationJobs({ tenderId, tenderLabels, onFinished }: {
       <button className="button" type="button" onClick={() => setRevision((value) => value + 1)}>Retry progress</button>
     </div> : null}
     {!tenderId ? <RecoverySummary revision={revision} /> : null}
+    {tenderId && snapshot?.recovery_stages?.length ? <RecoveryStages stages={snapshot.recovery_stages} /> : null}
     {!tenderId && snapshot?.summary ? (
       <dl className="verification-job-counts" aria-label="Current verification queue">
         <div><dt>Eligible to queue</dt><dd>{count(snapshot.summary.eligible)}</dd></div>

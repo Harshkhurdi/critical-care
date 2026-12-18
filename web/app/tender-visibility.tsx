@@ -18,6 +18,10 @@ export const tenderBuckets = [
   ["reverse_auction", "Reverse Auction"],
   ["deadline_unknown", "Deadline Unknown"],
   ["expired", "Expired"],
+  ["submission_closed", "Submission Closed"],
+  ["under_evaluation", "Under Evaluation"],
+  ["awarded", "Awarded"],
+  ["retendered", "Retendered"],
   ["cancelled", "Cancelled / Withdrawn"],
   ["excluded", "Excluded"],
 ] as const;
@@ -64,17 +68,22 @@ export function tenderScopeLabel(selection: TenderSelection, category?: string, 
 const statusPresentation: [TenderBucket, Tone][] = [
   ["verified_active", "ok"], ["verified_upcoming", "ok"], ["published_upcoming", "neutral"],
   ["cancelled", "bad"], ["expired", "neutral"], ["excluded", "neutral"],
+  ["submission_closed", "neutral"], ["under_evaluation", "neutral"],
+  ["awarded", "neutral"], ["retendered", "neutral"],
   ["likely_active", "warn"], ["awaiting_verification", "warn"], ["human_review", "warn"],
   ["buyer_clarification", "warn"], ["external_blocked", "warn"],
   ["historical_unverified", "neutral"], ["outside_target", "neutral"],
   ["non_qualifying", "neutral"], ["reverse_auction", "neutral"], ["deadline_unknown", "warn"],
 ];
 
-export function TenderLifecycle({ buckets }: { buckets: string[] }) {
+export function TenderLifecycle({ buckets, effective }: { buckets: string[]; effective?: string }) {
   const relevant = statusPresentation.filter(([bucket]) => buckets.includes(bucket));
   return <div className="tender-lifecycle">
+    {effective && !buckets.includes(effective) && effective !== "withdrawn" ?
+      <Badge>{labelOf(effective)}</Badge> : null}
     {relevant.length ? relevant.map(([bucket, tone]) => (
-      <Badge key={bucket} tone={tone}>{tenderBuckets.find(([key]) => key === bucket)?.[1]}</Badge>
+      <Badge key={bucket} tone={tone}>{bucket === "cancelled" && effective ?
+        labelOf(effective) : tenderBuckets.find(([key]) => key === bucket)?.[1]}</Badge>
     )) : <Badge>Discovered candidate</Badge>}
   </div>;
 }

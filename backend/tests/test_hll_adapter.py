@@ -2,7 +2,8 @@
 
 import pytest
 
-from critical_app.adapters import hll
+from critical_app import auto_verify_sources as sources
+from critical_app.adapters import hll, listings
 from critical_app.adapters.hll import ADAPTER, HOST, PAGES, enrich_notice, gem_reference, parse_listing
 from critical_app.adapters.types import FetchError
 
@@ -23,6 +24,18 @@ def listing(title=TITLE, url=URL, serial=46, reference=REFERENCE):
                  [(serial, f'<a href="{url}">{title}</a>', reference, "Purchase")])
 
 
+def pager(current, *links):
+    return ('<div id="filter_pagination"><a class="current_pagination pageLink">'
+            f'{current}</a>' + ''.join(f'<a class="pageLink" href="{url}">Next</a>' for url in links) + '</div>')
+
+
+def full_register_page(first_serial):
+    return table(hll.HEADERS, (
+        (serial, f'<a href="{HOST}/tender/view/reference/{serial:032x}hYGHgno">{title}</a>', f"HLL/{serial}", "Purchase")
+        for serial, title in enumerate([TITLE] * 14 + ["Supply of Equipment for AIIMS Jammu"], start=first_serial)
+    ))
+
+
 def detail(reference=REFERENCE):
     return (table(("Basic Details",), (("Tender ID:", "12593"), ("Tender Title:", TITLE), ("Tender Reference Number:", reference)))
             + table(("Dates:",), (("Bid Submission Closing Date", "23-11-2026 05:00 PM"),
@@ -34,7 +47,7 @@ def detail(reference=REFERENCE):
 
 def test_hll_plan_and_detail():
     assert ADAPTER.plan() == [PAGES[0]]
-    assert ADAPTER.plan_deep() == list(PAGES)
+    assert ADAPTER.plan_deep() == [PAGES[0]]
     notice, = parse_listing(listing(), PAGES[3])
     assert notice["reference"] == "GEM/2026/B/8257023"
     assert notice["potential_medical"] and not notice["categories"]
@@ -47,7 +60,7 @@ def test_hll_plan_and_detail():
 
 
 def test_current_register_covers_the_reviewed_pager_without_renumbering_existing_pages():
-    assert [(page.key, page.number, page.url) for page in ADAPTER.plan_deep()] == [
+    assert [(page.key, page.number, page.url) for page in PAGES] == [
         (f"tenders-{number}", number, HOST + ("/tender" if number == 1 else f"/tender/index/p/{number}"))
         for number in range(1, 10)
     ]
@@ -90,7 +103,7 @@ def test_unrelated_or_supplemental_retained_as_observations(title):
 
 
 def test_unchanged_current_scope_and_resumable_hll_archive(monkeypatch):
-    assert ADAPTER.plan_comprehensive() == [*PAGES, hll.ARCHIVE_FIRST_PAGE]
+    assert ADAPTER.plan_comprehensive() == [PAGES[0], hll.ARCHIVE_FIRST_PAGE]
     archive_details = HOST + "/tender/view/p/1/reference/"
     title = "Supply of Machinery & Equipment for Advanced Cancer Institute, Bathinda, Punjab"
     tokens = [f"{index:032x}hYCKe3o" for index in range(32)]
@@ -114,3 +127,35 @@ def test_unchanged_current_scope_and_resumable_hll_archive(monkeypatch):
     index = index.replace(links, links.replace(tokens[-1], "e" * 32 + "hYCKe3o"))
     with pytest.raises(FetchError, match="changed the selected archive records"):
         ADAPTER.fetch(first.followups[-1])
+
+
+def test_current_register_tracks_published_next_and_stops_at_actual_end():
+    follow = ADAPTER.listing_followups
+    assert follow(full_register_page(1) + pager(1, PAGES[1].url, PAGES[1].url), PAGES[0]) == (PAGES[1],)
+    assert follow(pager(8, PAGES[6].url), PAGES[7]) == ()
+    tenth = hll.current_page(10)
+    assert follow(full_register_page(121) + pager(9, tenth.url), PAGES[8]) == (tenth,)
+    assert ADAPTER.accepts_page(tenth)
+    assert not ADAPTER.accepts_page(hll.PageSpec(tenth.key, 9, tenth.url))
+    for invalid in ("", pager(2), pager(1, "https://external.invalid/2"), pager(1, PAGES[2].url)):
+        with pytest.raises(ValueError):
+            follow(invalid, PAGES[0])
+
+
+def test_hll_verification_rejects_a_short_nonfinal_register_page(monkeypatch):
+    response = listing(serial=1)
+
+    def fetch(url, **_):
+        assert url == PAGES[0].url
+        return (response + pager(1, PAGES[1].url)).encode()
+
+    monkeypatch.setattr(listings, "check_robots", lambda *_: None)
+    monkeypatch.setattr(listings, "public_get", fetch)
+    with pytest.raises(FetchError) as error:
+        sources.advance_hll_listing(PAGES[0].url, "GEM/2026/B/8257023")
+    assert error.value.error_code == "RESULT_SET_CHANGED"
+
+    response = full_register_page(1)
+    valid = ADAPTER.fetch_register_page(PAGES[0])
+    assert valid.followups == (PAGES[1],)
+    assert len(valid.data) == 14

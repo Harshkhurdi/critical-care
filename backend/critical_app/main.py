@@ -22,8 +22,10 @@ from critical_app.coverage_matrix import router as coverage_matrix_router
 from critical_app.scans import (ScanConflict, ScanMissing, assistance_action, assistance_tasks, mode_options,
                                 read_scan, regional_scan_plan, scan_action, scan_history, scan_report, start_scan, transaction)
 from critical_app.overview import Overview, read_overview
+from critical_app.portal_holds import router as portal_holds_router
 from critical_app.readiness import Health, health_report, schema_ready
 from critical_app.register import router as register_router
+from critical_app.scan_planning import router as scan_planning_router, scan_plan_key
 from critical_app.scan_schedule import router as schedule_router
 from critical_app.standalone_import import router as standalone_import_router
 from critical_app.verification import router as verification_router
@@ -49,6 +51,8 @@ app.include_router(coverage_matrix_router)
 app.include_router(register_router)
 app.include_router(schedule_router)
 app.include_router(standalone_import_router)
+app.include_router(portal_holds_router)
+app.include_router(scan_planning_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.add_middleware(CORSMiddleware, allow_origins=WEB_ORIGINS,
                    allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"])
@@ -78,6 +82,7 @@ class NewScan(BaseModel):
     regions: list[Literal['punjab','chandigarh','himachal-pradesh','jammu-and-kashmir','haryana','uttarakhand']] | None = Field(
         default=None, min_length=1, max_length=6,
     )
+    plan_key: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
 
     @model_validator(mode='after')
     def validate_regions(self):
@@ -130,6 +135,11 @@ def latest_scan():
 def create_scan(body: NewScan):
     with scan_db() as conn:
         plan = regional_scan_plan(conn, body.regions) if body.regions else None
+        if body.plan_key:
+            from critical_app.scans import mode_plans
+            plan = mode_plans(conn, body.mode) if plan is None else plan
+            if body.plan_key != scan_plan_key(body.mode, body.regions or (), plan):
+                raise ScanConflict("The scan plan changed. Refresh the preview before starting.")
         scan_id = start_scan(conn, body.mode, page_plan=plan)
         return {**read_scan(conn, scan_id), 'modes': mode_options(conn)}
 

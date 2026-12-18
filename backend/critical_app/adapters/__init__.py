@@ -1,11 +1,14 @@
 """Implemented official source listing adapters."""
 
-from .aiims_jammu import ADAPTER as JAMMU_ADAPTER
 from .north_institutions import ADAPTERS as NORTH_INSTITUTION_ADAPTERS
 from .bilaspur import BilaspurAdapter
 from .chamba import ADAPTER as CHAMBA_ADAPTER
 from .gem import GeMAdapter
 from .gem_global import GeMGlobalAdapter
+from .haryana_bps import ADAPTER as BPS_ADAPTER
+from .himalayan_institutions import ADAPTERS as HIMALAYAN_ADAPTERS
+from .regional_notices import ADAPTERS as REGIONAL_NOTICE_ADAPTERS
+from .punjab_bfuhs import ADAPTER as BFUHS_ADAPTER
 from .hites import ADAPTER as HITES_ADAPTER
 from .hll import ADAPTER as HLL_ADAPTER
 from .hmscl_rate_contracts import HMSCL_RATE_CONTRACTS_ADAPTER
@@ -22,8 +25,11 @@ from .skims import ADAPTER as SKIMS_ADAPTER
 from .types import FetchedPage, FetchError, PageSpec, PersistedPage, SourceAdapter
 
 ADAPTERS: dict[str, SourceAdapter] = {
-    JAMMU_ADAPTER.source: JAMMU_ADAPTER,
     **NORTH_INSTITUTION_ADAPTERS,
+    **HIMALAYAN_ADAPTERS,
+    **REGIONAL_NOTICE_ADAPTERS,
+    BPS_ADAPTER.source: BPS_ADAPTER,
+    BFUHS_ADAPTER.source: BFUHS_ADAPTER,
     "aiims-bilaspur": BilaspurAdapter(),
     "aiims-rishikesh": RishikeshAdapter(),
     CHAMBA_ADAPTER.source: CHAMBA_ADAPTER,

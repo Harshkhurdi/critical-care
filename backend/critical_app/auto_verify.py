@@ -14,31 +14,114 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from critical_app.adapters import gem
-from critical_app.adapters.aiims_jammu import JAMMU_RECORD_ENABLED
+from critical_app.adapters.aiims_jammu import (
+    DIRECT_JAMMU_AUTOMATION_ENABLED, HOST as JAMMU_HOST, JAMMU_RECORD_ENABLED,
+)
 from critical_app.adapters.gem_corrigenda import AmendmentLookupError
 from critical_app.adapters.hites import document_route as hites_document_route
 from critical_app.adapters.gem_global import LISTING as GTE_LISTING, check_ongoing as check_gte_ongoing
 from critical_app.adapters.gem_public_status import check_cancellation
-from critical_app.adapters.listings import INSTITUTIONAL_LEGAL_PUBLISHERS, JAMMU_PROCUREMENT_PUBLISHERS, stable_hash
+from critical_app.adapters.listings import (
+    HIMALAYAN_PROCUREMENT_PUBLISHERS, INSTITUTIONAL_LEGAL_PUBLISHERS, JAMMU_PROCUREMENT_PUBLISHERS, stable_hash,
+)
 from critical_app.adapters.nic_chamba import REFERENCE as CHAMBA_REFERENCE, SOURCE_URL as CHAMBA_LISTING, fetch_chamba_submission_window
 from critical_app.adapters.types import FetchError
 from critical_app.auto_verify_evidence import evidence, explicit_deadline, mark_conflict, persist_document, publication_stamp
 from critical_app.auto_verify_sources import (
-    AUTOMATIC_SOURCES, BILASPUR_LISTINGS, HLL_LISTING, HLL_LISTINGS, INSTITUTION_LISTINGS, IST, JAMMU_LISTINGS, RISHIKESH_LISTINGS,
-    document_route, fetch_listing, indian_deadline, retrieve_document,
+    BILASPUR_LISTINGS, hll_position, INSTITUTION_LISTINGS, IST, JAMMU_LISTINGS, RISHIKESH_LISTINGS,
+    advance_hll_listing, document_route, fetch_listing, hll_lookup_unit, indian_deadline, retrieve_document,
 )
 from critical_app.database import database_engine
-from critical_app.document_extract import MAX_DOCUMENT_BYTES, PARSER_VERSION, extract_document
+from critical_app.delivery_geography import REVIEWED_DELIVERY_PINS
+from critical_app.document_extract import MAX_DOCUMENT_BYTES, PARSER_VERSION, delivery_record, extract_document
 from critical_app.documents import document_space_available, read_protected_original
+from critical_app.jkmscl_covers import MACHINERY_EXTRACTION_REVIEWS
+from critical_app.portal_route_policy import blocked_resource_sql, is_route_hold, record_resource_hold
 from critical_app.processing_metrics import measure, measure_job
+from critical_app.reviewed_gem_packages import REVIEWED_GEM_DELIVERY
+from critical_app.reviewed_originals import REVIEWED_ORIGINALS, matching_reviewed_original
 from critical_app.reverse_auction import check_result as check_auction_result
 from critical_app.submission_windows import record_submission_window
 from critical_app.verification_recovery import (
-    RECONCILIATION_CANDIDATES_SQL, classify_recovery, eligible_stages, gap_report, recovery_parameters,
+    add_evidence_inventory, classify_recovery, eligible_stages, enabled_sources, gap_report,
+    observed_route_publishers, recovery_plan, restricted_publishers, route_host, stage_publisher, verification_operation,
 )
 
 router = APIRouter(prefix="/verification")
 log = logging.getLogger(__name__)
+
+REVIEWED_REPLAY_VERSION = "reviewed-originals-1"
+REVIEWED_REPLAY_RECORDS = json.dumps([
+    {"digest": record.digest, "url": record.url, "source": record.source,
+     "listing": record.listing_id, "reference": record.reference, "note": record.scope_note}
+    for record in REVIEWED_ORIGINALS.values() if record.scope_note
+])
+REVIEWED_REPLAY_ELIGIBLE = """
+    EXISTS (
+        SELECT FROM jsonb_to_recordset(CAST(:reviewed_records AS jsonb))
+            AS r(digest text,url text,source text,listing text,reference text,note text)
+        WHERE r.digest=d.digest AND r.url=d.source_url AND r.url=t.url AND r.source=t.source_key
+          AND r.listing=t.official_id AND (t.verified_reference IS NULL OR t.verified_reference=r.reference)
+          AND NOT EXISTS (
+              SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.document_hash=d.digest
+                AND e.source_url=d.source_url AND e.field='purchase_scope_review' AND e.excerpt=r.note
+          )
+          AND NOT EXISTS (
+              SELECT FROM verification_jobs j JOIN verification_steps s ON s.job_id=j.id
+              WHERE j.tender_id=t.id AND j.action='reprocess_saved' AND s.url=d.source_url
+                AND s.digest=d.digest AND s.state IN ('complete','partial')
+                AND s.detail LIKE 'Saved document replay ' || :version || '. ' || :reviewed_version || '.%'
+          )
+    )
+"""
+DELIVERY_REPLAY_ELIGIBLE = """
+    d.source_url=t.url AND f.kind='pdf'
+    AND (
+        (t.source_key IN ('gem','gem-global') AND
+         CAST(:reviewed_delivery AS jsonb)->>t.official_id=d.digest AND
+         (t.verified_reference IS NULL OR t.verified_reference=t.official_id))
+        OR (t.source_key IN ('gem','hites') AND EXISTS (
+            SELECT FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(f.findings->'destinations')='array'
+                     THEN f.findings->'destinations' ELSE '[]'::jsonb END
+            ) allocation
+            WHERE allocation #>> '{geography,status}'='unknown'
+              AND (allocation #>> '{geography,pin_code}')=ANY(:reviewed_pins)
+        ))
+    )
+    AND NOT EXISTS (
+        SELECT FROM verification_jobs j JOIN verification_steps s ON s.job_id=j.id
+        WHERE j.tender_id=t.id AND j.action='reprocess_saved' AND s.url=d.source_url AND s.digest=d.digest
+          AND s.state IN ('complete','partial') AND s.detail LIKE CASE
+              WHEN CAST(:reviewed_delivery AS jsonb)->>t.official_id=d.digest THEN 'Reviewed delivery replay.%'
+              ELSE 'Official postcode replay.%' END
+    )
+"""
+REVIEWED_REPLAY_PARAMS = {
+    "reviewed_records": REVIEWED_REPLAY_RECORDS, "reviewed_version": REVIEWED_REPLAY_VERSION,
+    "reviewed_pins": list(REVIEWED_DELIVERY_PINS),
+    "reviewed_delivery": json.dumps(REVIEWED_GEM_DELIVERY),
+}
+
+
+def apply_reviewed_postcodes(findings):
+    allocations = []
+    changed = False
+    for row in findings.get("destinations", []):
+        geography = row.get("geography") or {}
+        if geography.get("status") != "unknown" or geography.get("pin_code") not in REVIEWED_DELIVERY_PINS:
+            allocations.append(row)
+            continue
+        assessed = delivery_record(row["address"], row["location"], **{
+            key: row.get(key) for key in ("reported_pin", "reported_district", "reported_state")
+        })
+        if assessed["geography"]["status"] != "unknown":
+            row = {**row, **{key: assessed[key] for key in ("geography", "state", "district", "pin_code", "institution")}}
+            changed = True
+        allocations.append(row)
+    if changed:
+        return {**findings, "destinations": allocations, "reviewed_delivery_geography": True}
+    return findings
 
 
 class VerificationRequest(BaseModel):
@@ -54,52 +137,49 @@ class VerificationRequest(BaseModel):
         return self
 
 
-def reconcile_unverified_candidates(conn, *, limit=100, fresh_only=False, report_total=False):
+def reconcile_unverified_candidates(conn, *, limit=100, fresh_only=False, report_total=False, tender_id=None,
+                                   prioritize_closing=False):
     """Queue overlooked tenders and exact unfinished checks without duplicating live work."""
     conn.execute(text("SELECT pg_advisory_xact_lock(712054303)"))
-    count_column = ", count(*) OVER () AS total" if report_total else ""
-    candidates = conn.execute(text(RECONCILIATION_CANDIDATES_SQL + f"""
-        SELECT c.id,c.reconcile_kind,CASE WHEN c.reconcile_kind='retryable' THEN (
-            SELECT jsonb_agg(jsonb_build_object('kind',s.kind,'url',s.url) ORDER BY s.kind,s.url)
-            FROM retryable_stages s WHERE s.tender_id=c.id
-        ) END AS stages{count_column}
-        FROM candidates c
-        ORDER BY (c.reconcile_kind='reopened') DESC,c.has_region DESC,c.deadline NULLS LAST,c.id
-        LIMIT :limit
-    """), {**recovery_parameters(fresh_only=fresh_only), "limit": limit}).mappings().all()
-
+    candidates = recovery_plan(conn, tender_id, fresh_only=fresh_only, include_unreached=True,
+                               prioritize_closing=prioritize_closing)
+    default_action = "verify_closest" if prioritize_closing else "verify"
     reasons = {
         "reopened": "Official listing evidence changed. Waiting for a fresh check.",
         "stranded": "Discovered through an official listing. Waiting for document checks.",
         "retryable": "Waiting to retry the remaining eligible stages.",
     }
     queued = 0
-    for candidate in candidates:
+    for candidate in candidates[:limit]:
         retry = candidate["reconcile_kind"] == "retryable"
         job_id = conn.scalar(text("""
             INSERT INTO verification_jobs(tender_id,action,initialized,reason)
             VALUES (:id,:action,:initialized,:reason)
             ON CONFLICT DO NOTHING RETURNING id
-        """), {"id": candidate["id"], "action": "retry_failures" if retry else "verify",
+        """), {"id": candidate["id"], "action": "retry_failures" if retry else default_action,
                 "initialized": retry, "reason": reasons[candidate["reconcile_kind"]]})
         if job_id:
-            for step in candidate["stages"] or ():
-                add_step(conn, job_id, step["kind"], step["url"])
+            if retry:
+                for step in candidate["stages"]:
+                    add_step(conn, job_id, step["kind"], step["url"])
             queued += 1
-    eligible = candidates[0]["total"] if candidates and report_total else len(candidates)
+    eligible = len(candidates) if report_total else len(candidates[:limit])
     return {"eligible": eligible, "queued": queued}
 
 
 @router.post("/jobs")
 def enqueue(request: VerificationRequest):
-    parameters = {"tender": request.tender_id,"action":request.action,"sources":list(AUTOMATIC_SOURCES),
-                  "version": PARSER_VERSION, "limit": request.limit}
+    parameters = {"tender": request.tender_id,"action":request.action,"sources":enabled_sources(),
+                  "version": PARSER_VERSION, "limit": request.limit, **REVIEWED_REPLAY_PARAMS}
     with database_engine().begin() as conn:
-        if request.action == "verify_eligible" and request.tender_id is None:
-            return reconcile_unverified_candidates(conn, limit=request.limit, report_total=True)
         conn.execute(text("SELECT pg_advisory_xact_lock(712054303)"))
         if request.tender_id and not conn.scalar(text("SELECT 1 FROM tenders WHERE id=:tender"),parameters):
             raise HTTPException(404,"Tender record not found.")
+        if request.action in {"verify_eligible", "verify_closest"}:
+            return reconcile_unverified_candidates(
+                conn, limit=request.limit, report_total=True, tender_id=request.tender_id,
+                prioritize_closing=request.action == "verify_closest",
+            )
         if request.action in {"retry_failures", "resume_incomplete"}:
             groups = defaultdict(list)
             for step in eligible_stages(conn, request.tender_id, include_unreached=request.action=="resume_incomplete",
@@ -118,28 +198,18 @@ def enqueue(request: VerificationRequest):
             return {"eligible":len(groups),"queued":queued}
         rows = conn.execute(text(f"""
             WITH candidates AS MATERIALIZED (
-                SELECT t.id,max(o.payload->>'listed_end_date') AS closing,
-                    EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id) AS has_region,
-                    (t.procurement_status='open') AS known_open,
-                    EXISTS(SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed') AS has_item,
-                    (t.deadline_verified AND coalesce(t.deadline>now(),false)) AS has_future
+                SELECT t.id,max(o.payload->>'listed_end_date') AS closing
                 FROM tenders t LEFT JOIN source_observations o ON o.tender_id=t.id
                 WHERE (CAST(:tender AS uuid) IS NULL OR t.id=:tender)
                     AND t.review_state<>'excluded' AND {JAMMU_RECORD_ENABLED}
                     AND (:action IN ('verify','reprocess_saved') OR t.source_key=ANY(:sources) OR o.source_key=ANY(:sources))
                     AND (:action<>'retry_incomplete' OR (SELECT j.state FROM verification_jobs j
                          WHERE j.tender_id=t.id ORDER BY j.id DESC LIMIT 1) IN ('partial','blocked','failed'))
-                    AND (:action<>'verify_closest' OR (t.procurement_status IN ('open','unknown') AND
-                        NOT EXISTS (SELECT FROM active_tenders a WHERE a.id=t.id) AND (t.deadline_date IS NULL OR
-                        t.deadline_date>=(now() AT TIME ZONE 'Asia/Kolkata')::date) AND (
-                            EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id)
-                            OR NOT EXISTS(SELECT FROM current_delivery_evidence e WHERE e.tender_id=t.id AND e.outside AND NOT e.unresolved)
-                        )))
                     AND (:action<>'reprocess_saved' OR EXISTS (
                         SELECT FROM tender_documents d JOIN document_files f USING(digest) WHERE d.tender_id=t.id
                           AND d.provenance='official_retrieval'
                           AND (d.manual_amendment_at IS NOT NULL OR NOT EXISTS (
-                              SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest)) AND (
+                              SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest)) AND ((
                               f.findings->>'parser_version' IS DISTINCT FROM :version OR NOT EXISTS (
                                   SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.document_hash=d.digest
                                       AND e.parser_version=:version
@@ -148,15 +218,13 @@ def enqueue(request: VerificationRequest):
                                   WHERE j.tender_id=t.id AND j.action='reprocess_saved' AND s.url=d.source_url
                                       AND s.digest=d.digest AND s.state IN ('complete','partial')
                                       AND s.detail LIKE 'Saved document replay ' || :version || '.%'
-                              )
+                              ) OR {REVIEWED_REPLAY_ELIGIBLE} OR ({DELIVERY_REPLAY_ELIGIBLE}))
                     ))
                 GROUP BY t.id
             ), queued AS (
                 INSERT INTO verification_jobs(tender_id,action) SELECT id,:action FROM candidates c
                 WHERE NOT EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=c.id AND j.state IN ('queued','running'))
-                ORDER BY CASE WHEN :action='verify_closest'
-                    THEN 2*has_region::integer + has_item::integer + has_future::integer + known_open::integer ELSE 0 END DESC,
-                    (closing >= to_char(now() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD')) DESC NULLS LAST,
+                ORDER BY (closing >= to_char(now() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD')) DESC NULLS LAST,
                     closing NULLS LAST,id LIMIT :limit ON CONFLICT DO NOTHING RETURNING id
             )
             SELECT (SELECT count(*) FROM candidates) AS eligible,(SELECT count(*) FROM queued) AS queued
@@ -165,11 +233,16 @@ def enqueue(request: VerificationRequest):
 
 
 @router.get("/gaps")
-def verification_gaps():
+def verification_gaps(include_inventory: bool = False):
     with database_engine().begin() as conn:
         conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         report = gap_report(conn)
-        pending = eligible_stages(conn, include_unreached=True, limit=None)
+        diagnostics = {}
+        pending = eligible_stages(conn, include_unreached=True, limit=None, diagnostics=diagnostics)
+        for row in report["candidates"]:
+            row["recovery_stages"] = diagnostics.get(row["key"], [])
+        if include_inventory:
+            add_evidence_inventory(conn, report["candidates"])
     retryable = {row["tender_id"] for row in pending}
     report["summary"]["retryable_tenders"] = len(retryable)
     classify_recovery(report, retryable)
@@ -181,6 +254,8 @@ STAGE_PRIORITY = "CASE WHEN kind='document' THEN 0 WHEN kind IN ('bilaspur_listi
 GEM_DEADLINE_CONFLICT = "GeM's current listing timestamp and official document deadline differ."
 MIRROR_DEADLINE_CONFLICT = "An official listing date still disagrees after checking the linked amendments."
 INDEPENDENT_STATUS = {"gte_status": GTE_LISTING, "ra_status": gem.LISTING, "gem_cancellation": gem.LISTING}
+VERIFICATION_HOLD = blocked_resource_sql(host=":host", url=":url", method=":method",
+                                         page_key=":page_key", source_key=":source_key")
 SKIMS_REFERENCE = "GEM/2026/B/7610104"
 SKIMS_ORIGINAL = f"{gem.ORIGIN}/showbidDocument/9407843"
 SKIMS_ARTICLES = {
@@ -226,6 +301,7 @@ STAGE_CODE_DETAILS = {
     "UNSUPPORTED_PAGE": "The requested page is outside the reviewed listing scope.",
     "UNSUPPORTED_ROUTE": "No reviewed public route is available for this check.",
     "VERIFICATION_ERROR": "The verification stage failed unexpectedly.",
+    "USER_DISABLED": "Direct verification through the separate AIIMS Jammu register is disabled.",
 }
 STAGE_COMPLETE_DETAILS = {
     "document": "Purchased-item and available tender fields recorded.",
@@ -291,10 +367,8 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
         counts = dict(conn.execute(
             text("SELECT state,count(*) FROM verification_jobs" + condition + " GROUP BY state"), parameters,
         ).all())
-        eligible = conn.scalar(
-            text(RECONCILIATION_CANDIDATES_SQL + "SELECT count(*) FROM candidates"),
-            recovery_parameters(tender_id),
-        )
+        diagnostics = {} if tender_id else None
+        eligible = len(recovery_plan(conn, tender_id, include_unreached=True, diagnostics=diagnostics))
         history = []
         for row in result:
             job = dict(row)
@@ -310,7 +384,10 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
             job["lease_expired"] = job["state"] == "running" and not active_lease
             history.append(job)
         summary = {"eligible": eligible, "pending": counts.get("queued", 0), "running": counts.get("running", 0)}
-        return {"jobs": history, "counts": counts, "summary": summary}
+        result = {"jobs": history, "counts": counts, "summary": summary}
+        if diagnostics is not None:
+            result["recovery_stages"] = diagnostics.get(tender_id, [])
+        return result
 
 
 def lock_tender(conn, tender_id):
@@ -412,38 +489,42 @@ def prepare_skims_cancellation(conn):
 
 def initialize(conn, job, tender):
     if job["action"] == "reprocess_saved":
-        conn.execute(text("""INSERT INTO verification_steps(job_id,kind,url,digest)
+        conn.execute(text(f"""INSERT INTO verification_steps(job_id,kind,url,digest)
             SELECT DISTINCT ON (d.source_url) :job,CASE WHEN d.manual_amendment_at IS NOT NULL OR EXISTS (
                 SELECT FROM verification_steps old JOIN verification_jobs j ON j.id=old.job_id
                   WHERE j.tender_id=:tender AND old.url=d.source_url AND old.kind='related')
                 THEN 'related' ELSE 'document' END,d.source_url,d.digest
-            FROM tender_documents d JOIN document_files f USING(digest)
+            FROM tender_documents d JOIN document_files f USING(digest) JOIN tenders t ON t.id=d.tender_id
             WHERE d.tender_id=:tender AND d.provenance='official_retrieval' AND d.source_url IS NOT NULL
                 AND (d.manual_amendment_at IS NOT NULL OR NOT EXISTS (
                     SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest))
-                AND (f.findings->>'parser_version' IS DISTINCT FROM :version OR NOT EXISTS (
+                AND ((f.findings->>'parser_version' IS DISTINCT FROM :version OR NOT EXISTS (
                     SELECT FROM verification_evidence e WHERE e.tender_id=:tender AND e.document_hash=d.digest
                        AND e.parser_version=:version))
                 AND NOT EXISTS (SELECT FROM verification_jobs j JOIN verification_steps s ON s.job_id=j.id
                     WHERE j.tender_id=:tender AND j.action='reprocess_saved' AND s.url=d.source_url
                         AND s.digest=d.digest AND s.state IN ('complete','partial')
                         AND s.detail LIKE 'Saved document replay ' || :version || '.%')
+                    OR {REVIEWED_REPLAY_ELIGIBLE} OR ({DELIVERY_REPLAY_ELIGIBLE}))
             ORDER BY d.source_url,d.imported_at DESC ON CONFLICT DO NOTHING
-        """), {"job":job["id"], "tender":tender["id"], "version":PARSER_VERSION})
+        """), {"job":job["id"], "tender":tender["id"], "version":PARSER_VERSION, **REVIEWED_REPLAY_PARAMS})
         conn.execute(text("UPDATE verification_jobs SET initialized=true WHERE id=:id"), {"id":job["id"]})
         return
     rows = conn.execute(text("""SELECT DISTINCT ON(source_key,listing_url) source_key,listing_url,payload
         FROM source_observations WHERE tender_id=:id AND source_key=ANY(:sources)
           AND NOT (source_key=ANY(:legal_sources) AND coalesce((payload->>'legal_notice')='true',false))
         ORDER BY source_key,listing_url,coalesce(reappeared_at,observed_at) DESC,id DESC"""),
-        {"id":tender["id"],"sources":list(AUTOMATIC_SOURCES),
+        {"id":tender["id"],"sources":enabled_sources(),
          "legal_sources":list(INSTITUTIONAL_LEGAL_PUBLISHERS)}).mappings().all()
     related = conn.execute(text("""
-        SELECT DISTINCT listing_url,payload FROM source_observations
+        SELECT DISTINCT source_key,listing_url,payload FROM source_observations
         WHERE tender_id=:id AND source_key=ANY(:sources) AND payload->>'legal_notice'='true'
     """), {"id":tender["id"],"sources":list(INSTITUTIONAL_LEGAL_PUBLISHERS)}).mappings().all()
     for row in related:
-        add_step(conn, job["id"], "related", row["payload"].get("url"))
+        if row["source_key"] == "hll" and hll_position(row["listing_url"]):
+            add_step(conn, job["id"], "hll_listing", row["listing_url"])
+        else:
+            add_step(conn, job["id"], "related", row["payload"].get("url"))
         related_steps(conn, job, row["payload"], row["listing_url"])
     full = job["action"] in {"verify","verify_eligible","retry_incomplete","verify_closest"}
     jammu = conn.execute(text("""
@@ -451,8 +532,8 @@ def initialize(conn, job, tender):
         FROM source_observations WHERE tender_id=:id AND source_key='aiims-jammu'
           AND payload ? 'listing_title'
         ORDER BY observation_key,observed_at DESC,id DESC
-    """), {"id": tender["id"]}).mappings().all()
-    if full and tender["source_key"] in AUTOMATIC_SOURCES:
+    """), {"id": tender["id"]}).mappings().all() if DIRECT_JAMMU_AUTOMATION_ENABLED else []
+    if full and tender["source_key"] in enabled_sources():
         add_step(conn,job["id"],"document",tender["url"])
     for row in rows:
         if row["source_key"] == "aiims-jammu":
@@ -464,7 +545,7 @@ def initialize(conn, job, tender):
             add_step(conn,job["id"],"bilaspur_listing",row["listing_url"])
         if row["source_key"]=="aiims-rishikesh" and row["listing_url"] in RISHIKESH_LISTINGS:
             add_step(conn,job["id"],"rishikesh_listing",row["listing_url"])
-        if row["source_key"]=="hll" and row["listing_url"] in HLL_LISTINGS:
+        if row["source_key"]=="hll" and hll_position(row["listing_url"]):
             add_step(conn,job["id"],"hll_listing",row["listing_url"])
     for row in jammu:
         payload = row["payload"]
@@ -478,7 +559,7 @@ def initialize(conn, job, tender):
     ref = tender["verified_reference"] or tender["official_id"]
     if tender["source_key"] == "hp-etenders" and ref == CHAMBA_REFERENCE:
         add_step(conn, job["id"], "chamba_submission", CHAMBA_LISTING)
-    gem_publishers = {"gem", "hites", "gmc-almora", *JAMMU_PROCUREMENT_PUBLISHERS}
+    gem_publishers = {"gem", "hites", "gmc-almora", *JAMMU_PROCUREMENT_PUBLISHERS, *HIMALAYAN_PROCUREMENT_PUBLISHERS}
     has_gem_listing = (tender["source_key"] in gem_publishers | {"aiims-rishikesh", "hll"}
                        or bool(jammu) or any(row["source_key"] in gem_publishers for row in rows))
     has_cancellation = ref == SKIMS_REFERENCE and any(row["tender_id"] == tender["id"]
@@ -643,22 +724,36 @@ def claim():
             """), {"id": tender["id"], "original": tender["url"]}).mappings()
             for record in linked:
                 related_steps(conn, job, record["payload"], record["listing_url"])
-        step = conn.execute(text("""SELECT * FROM verification_steps WHERE job_id=:job AND state='queued'
-            ORDER BY """ + STAGE_PRIORITY + ",id LIMIT 1"),{"job":job["id"]}).mappings().first()
+        # A slow publisher must not defer an independently accessible check. The
+        # selected host is locked and checked again before issuing a request.
+        step = conn.execute(text("""SELECT s.* FROM verification_steps s
+            LEFT JOIN scan_hosts h ON h.host=split_part(s.url,'/',3)
+            WHERE s.job_id=:job AND s.state='queued'
+            ORDER BY coalesce(greatest(h.next_allowed,h.lease_until)>now(),false),
+            """ + STAGE_PRIORITY + ",s.id LIMIT 1"),{"job":job["id"]}).mappings().first()
         if not step:
             finish_checks(conn,job,tender)
             return {}
         # Cache pages briefly to avoid repeatedly requesting the same cross-publication list for several candidates.
+        if not DIRECT_JAMMU_AUTOMATION_ENABLED and job["action"] != "reprocess_saved" and (
+            step["kind"] == "jammu_listing" or route_host(step["url"]) == JAMMU_HOST
+        ):
+            conn.execute(text("""UPDATE verification_steps SET state='blocked',code='USER_DISABLED',
+                detail=:detail,finished_at=clock_timestamp() WHERE id=:id"""),
+                {"id": step["id"], "detail": STAGE_CODE_DETAILS["USER_DISABLED"]})
+            finish_job(conn, job, "queued", "Checking remaining independently published sources.")
+            return {}
         ref = tender["verified_reference"] or tender["official_id"]
         cache_key = (
             step["url"] + "#public-amendments-v2:" + ref if step["kind"] == "gem_status"
-            else HLL_LISTING + "#hll-v1:" + ref if step["kind"] == "hll_listing"
+            else step["url"] + "#hll-v3:" + ref if step["kind"] == "hll_listing"
             else step["url"]
         )
         cache = None
         if step["kind"] == "gem_status" or step["kind"] in INSTITUTION_LISTINGS:
-            cache = conn.execute(text("""SELECT * FROM verification_source_cache WHERE cache_key=:key
-                AND checked_at>=clock_timestamp()-interval '10 minutes'"""),{"key":cache_key}).mappings().first()
+            if step["continuation"] is None:
+                cache = conn.execute(text("""SELECT * FROM verification_source_cache WHERE cache_key=:key
+                    AND checked_at>=clock_timestamp()-interval '10 minutes'"""),{"key":cache_key}).mappings().first()
         elif step["kind"] not in {"chamba_submission", *INDEPENDENT_STATUS} and job["action"] in {
             "retry_incomplete", "verify_closest", "resume_incomplete", "retry_failures", "reprocess_saved"
         }:
@@ -677,14 +772,35 @@ def claim():
                 return {}
         token = uuid4()
         host = urlsplit(step["url"]).netloc
+        resource = None
         if cache is None:
+            sources = observed_route_publishers(conn, tender["id"], [step["url"]])
+            publisher = stage_publisher(step["kind"], step["url"], sources, tender["source_key"], tender["url"])
+            if publisher in restricted_publishers(conn):
+                conn.execute(text("""UPDATE verification_steps SET state='blocked',code='USER_DISABLED',
+                    detail='This publisher requires manual access.',finished_at=clock_timestamp() WHERE id=:id"""),
+                    {"id":step["id"]})
+                finish_job(conn,job,"queued","Checking remaining independently published sources.")
+                return {}
+            try:
+                page_key, unit_url, method = verification_operation(step["kind"], step["url"], ref, step["continuation"])
+            except FetchError as exc:
+                conn.execute(text("""UPDATE verification_steps SET state='failed',code=:code,
+                    detail=:detail,finished_at=clock_timestamp() WHERE id=:id"""),
+                    {"code": exc.error_code, "detail": str(exc), "id": step["id"]})
+                finish_job(conn, job, "queued", "The HLL checkpoint could not be validated. Checking remaining sources.")
+                return {}
+            host = urlsplit(unit_url).netloc
+            resource = {"host": host, "source_key": publisher or tender["source_key"],
+                        "page_key": page_key, "url": unit_url, "method": method}
             conn.execute(text("INSERT INTO scan_hosts(host) VALUES(:host) ON CONFLICT DO NOTHING"),{"host":host})
             gate = conn.execute(text("""SELECT *,clock_timestamp() AS current_time FROM scan_hosts
                 WHERE host=:host FOR UPDATE"""),{"host":host}).mappings().one()
-            if gate["block_code"]:
+            hold = gate["block_code"] or conn.scalar(text("SELECT " + VERIFICATION_HOLD), resource)
+            if hold:
                 conn.execute(text("""UPDATE verification_steps SET state='blocked',code=:code,
                     detail=:detail,finished_at=clock_timestamp() WHERE id=:id"""),
-                    {"code":gate["block_code"],"detail":f"Official portal is on hold ({gate['block_code']}).","id":step["id"]})
+                    {"code":hold,"detail":f"Official request is on hold ({hold}).","id":step["id"]})
                 finish_job(conn,job,"queued","Checking remaining official sources.")
                 return {}
             until = max(filter(None,(gate["current_time"],gate["next_allowed"],
@@ -700,7 +816,8 @@ def claim():
             reason=:detail WHERE id=:id"""),{"id":job["id"],"token":token,"detail":"Checking "+step["kind"].replace("_"," ")+". "})
         attempt = conn.scalar(text("""UPDATE verification_steps SET measured_attempts=measured_attempts+1
                                   WHERE id=:id RETURNING measured_attempts"""), {"id": step["id"]})
-        return dict(job=job,tender=tender,step=step,token=token,host=host,cache=cache,cache_key=cache_key,ref=ref,attempt=attempt)
+        return dict(job=job,tender=tender,step=step,token=token,host=host,cache=cache,cache_key=cache_key,
+                    ref=ref,attempt=attempt,resource=resource)
 
 
 def process_jammu_listing(conn, job, tender, url, notices, digest, at):
@@ -907,9 +1024,12 @@ def persist_cancellation(conn, job, tender, notice, at):
 
 def process_verification_task(task):
     job,step,cache=task["job"],task["step"],task["cache"]
+    initial_tender = task["tender"]
     digest=None
     failure=None
     result=None
+    continuation = None
+    reviewed_replay = postcode_replay = package_delivery_replay = False
     listing=step["kind"] == "gem_status" or step["kind"] in INSTITUTION_LISTINGS
     chamba_window = step["kind"] == "chamba_submission"
     independent_status = step["kind"] in INDEPENDENT_STATUS
@@ -933,6 +1053,21 @@ def process_verification_task(task):
         elif listing:
             if cache:
                 data,digest,at=cache["payload"],cache["digest"],cache["checked_at"]
+            elif step["kind"] == "hll_listing":
+                # The first page may predate a concurrent listing change. Do not
+                # present the last detail's timestamp as a fresh whole-list check.
+                progress = advance_hll_listing(step["url"], task["ref"], step["continuation"])
+                if step["continuation"]:
+                    at = datetime.fromisoformat(step["continuation"]["started_at"])
+                if progress.result is not None and progress.continuation is None:
+                    data, digest = progress.result
+                elif progress.result is None and progress.continuation is not None:
+                    next_unit = hll_lookup_unit(step["url"], task["ref"], progress.continuation)
+                    if next_unit == hll_lookup_unit(step["url"], task["ref"], step["continuation"]):
+                        raise FetchError("LISTING_UNCONFIRMED", "HLL returned a repeated listing checkpoint.")
+                    continuation = progress.continuation
+                else:
+                    raise FetchError("LISTING_UNCONFIRMED", "The HLL lookup did not return a single valid result.")
             else:
                 data,digest=fetch_listing(step["kind"],step["url"],task["ref"])
         else:
@@ -945,13 +1080,46 @@ def process_verification_task(task):
                     blob,kind=retrieve_document(step["url"])
                     stage["byte_length"] = len(blob)
             digest=sha256(blob).hexdigest()
+            # Reviewed fields are bound again to source, listing, URL and hash at
+            # persistence. Reuse the existing extraction instead of re-OCRing it.
+            reviewed_replay = bool(
+                job["action"] == "reprocess_saved" and kind == "pdf"
+                and matching_reviewed_original(initial_tender, step, digest)
+            )
+            review_postcode = (job["action"] == "reprocess_saved" and kind == "pdf"
+                               and step["kind"] == "document" and step["url"] == initial_tender["url"]
+                               and initial_tender["source_key"] in {"gem", "hites"})
+            package_delivery_replay = (
+                job["action"] == "reprocess_saved" and kind == "pdf" and step["kind"] == "document"
+                and step["url"] == initial_tender["url"] and initial_tender["source_key"] in {"gem", "gem-global"}
+                and REVIEWED_GEM_DELIVERY.get(initial_tender["official_id"]) == digest
+                and initial_tender["verified_reference"] in {None, initial_tender["official_id"]}
+            )
+            checked_machinery = (
+                kind == "pdf" and initial_tender["source_key"] == "jkmscl"
+                and step["kind"] == "document" and step["url"] == initial_tender["url"]
+                and MACHINERY_EXTRACTION_REVIEWS.get(initial_tender["official_id"]) == digest
+            )
             with database_engine().connect() as conn:
-                findings=conn.scalar(text("SELECT findings FROM document_files WHERE digest=:digest AND findings->>'parser_version'=:v"),
-                                     {"digest":digest,"v":PARSER_VERSION})
-            if not findings or any("failed" in note.lower() or note.startswith("OCR was paused")
-                                   for note in findings.get("notes",[])):
+                findings = conn.scalar(text("SELECT findings FROM document_files WHERE digest=:digest"),
+                                       {"digest": digest})
+            if review_postcode and findings:
+                updated = apply_reviewed_postcodes(findings)
+                postcode_replay = updated is not findings
+                findings = updated
+            if (findings and findings.get("parser_version") != PARSER_VERSION
+                    and not (reviewed_replay and initial_tender["source_key"] != "hites"
+                             or postcode_replay or package_delivery_replay)):
+                findings = None
+            needs_machinery_review = checked_machinery and not (findings or {}).get("reviewed_jkmscl_machinery")
+            if (needs_machinery_review or not findings or not (postcode_replay or package_delivery_replay) and any(
+                "failed" in note.lower() or note.startswith("OCR was paused") for note in findings.get("notes",[])
+            )):
                 try:
-                    findings=extract_document(blob,kind,allow_ocr=document_space_available())
+                    findings=extract_document(blob,kind,allow_ocr=not (reviewed_replay or checked_machinery or package_delivery_replay)
+                                              and document_space_available())
+                    if checked_machinery and findings.get("items"):
+                        findings["reviewed_jkmscl_machinery"] = True
                 except Exception:
                     findings={"items":[],"fields":{},"notes":["Extraction failed. Review the protected official original."],
                               "parser_version":PARSER_VERSION}
@@ -965,17 +1133,27 @@ def process_verification_task(task):
     with measure("database_persistence") as persistence, database_engine().begin() as conn:
         owned=conn.scalar(text("""SELECT 1 FROM verification_jobs WHERE id=:id AND state='running'
             AND lease_token=:token AND lease_until>clock_timestamp() FOR UPDATE"""),{"id":job["id"],"token":task["token"]})
-        blocked={"CAPTCHA_REQUIRED","ACCESS_DENIED","AUTH_REQUIRED","ROBOTS_DISALLOWED"}
-        if not cache:
-            delay=2 if failure is None or failure.error_code == "LOW_DISK_SPACE" else max(15,failure.retry_after_seconds or 0)
-            conn.execute(text("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
-                next_allowed=greatest(next_allowed,clock_timestamp()+:delay),block_code=coalesce(block_code,:block)
-                WHERE host=:host AND lease_token=:token"""),{"host":task["host"],"token":task["token"],
-                    "delay":timedelta(seconds=delay),
-                    "block":failure.error_code if failure and failure.error_code in blocked else None})
         if not owned:
             persistence["success"] = False
             return True
+        blocked={"CAPTCHA_REQUIRED","ACCESS_DENIED","AUTH_REQUIRED","ROBOTS_DISALLOWED"}
+        if not cache:
+            scoped = failure and is_route_hold(failure.error_code, failure.http_status) and not getattr(
+                failure, "host_restriction", False)
+            if scoped:
+                record_resource_hold(conn, **task["resource"], token=task["token"], code=failure.error_code,
+                                     retry_after=failure.retry_after_seconds)
+            delay = max(2 if not failure or scoped or failure.error_code == "LOW_DISK_SPACE" else 15,
+                        (failure.retry_after_seconds or 0) if failure else 0)
+            released = conn.execute(text("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
+                next_allowed=greatest(next_allowed,clock_timestamp()+:delay),block_code=coalesce(block_code,:block)
+                WHERE host=:host AND lease_token=:token AND lease_until>clock_timestamp()"""),
+                {"host":task["host"],"token":task["token"],
+                    "delay":timedelta(seconds=delay),
+                    "block":failure.error_code if failure and failure.error_code in blocked and not scoped else None})
+            if released.rowcount != 1:
+                persistence["success"] = False
+                return True
         tender=lock_tender(conn,job["tender_id"])
         if failure:
             if isinstance(failure, AmendmentLookupError):
@@ -988,6 +1166,26 @@ def process_verification_task(task):
             result=(state,failure.error_code,str(failure))
         elif tender["review_state"]=="excluded" or not tender["automatic_record"]:
             result=("excluded","EXCLUDED","Tender or institution excluded from automatic processing.")
+        elif step["kind"] == "hll_listing" and task["ref"] != (tender["verified_reference"] or tender["official_id"]):
+            result = ("partial", "IDENTITY_MISMATCH", "The tender reference changed during the HLL lookup.")
+        elif continuation is not None:
+            # No cache, evidence, status, or follow-up is published by this
+            # transaction. A crash preserves either the old or the new cursor.
+            saved = conn.execute(text("""
+                UPDATE verification_steps s SET continuation=CAST(:checkpoint AS jsonb),
+                    code=NULL, detail='HLL register progress saved. Further pages or details remain.'
+                FROM verification_jobs j
+                WHERE s.job_id=j.id AND j.id=:job AND s.id=:id AND s.kind='hll_listing' AND s.state='queued'
+                  AND j.lease_token=:token AND j.lease_until>clock_timestamp() AND j.state='running'
+                  AND s.continuation IS NOT DISTINCT FROM CAST(:previous AS jsonb)
+            """), {"job": job["id"], "id": step["id"], "token": task["token"],
+                   "previous": json.dumps(step["continuation"]) if step["continuation"] is not None else None,
+                   "checkpoint": json.dumps(continuation, allow_nan=False)})
+            if saved.rowcount == 1:
+                finish_job(conn, job, "queued", "HLL progress saved. Waiting for the next register or detail request.")
+            else:
+                persistence["success"] = False
+            return True
         else:
             try:
                 with conn.begin_nested():
@@ -1022,10 +1220,23 @@ def process_verification_task(task):
                 result=("failed","VERIFICATION_ERROR","The verification stage failed unexpectedly.")
         state,code,reason=result
         if job["action"] == "reprocess_saved":
+            if reviewed_replay:
+                reason = f"{REVIEWED_REPLAY_VERSION}. {reason}"
             reason = f"Saved document replay {PARSER_VERSION}. {reason}"
+            if package_delivery_replay:
+                reason = f"Reviewed delivery replay. {reason}"
+            elif postcode_replay:
+                reason = f"Official postcode replay. {reason}"
         elif cache and not listing and state == "complete" and step["kind"] == "document":
             reason = "Reused previously verified original."
+        if (step["kind"] == "hll_listing" and failure and code in {
+            "NETWORK_ERROR", "TIMEOUT", "RATE_LIMITED", "SOURCE_UNAVAILABLE",
+        } and task["attempt"] <= len((step["continuation"] or {}).get("fingerprints", [])) + 2):
+            # Bound repeat attempts independently of the number of successful pages.
+            finish_job(conn, job, "queued", "Waiting to retry the unfinished HLL request.", code, delay=delay)
+            return True
         conn.execute(text("""UPDATE verification_steps SET state=:state,code=:code,detail=:reason,
+            continuation=CASE WHEN :state='complete' THEN NULL ELSE continuation END,
             digest=:digest,evidence_checked_at=:at,finished_at=clock_timestamp() WHERE id=:id"""),
             {"state":state,"code":code,"reason":reason,"digest":digest,"at":at,"id":step["id"]})
         if state=="excluded":

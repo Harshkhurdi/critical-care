@@ -11,7 +11,9 @@ from critical_app.auto_verify_sources import IST, indian_deadline
 from critical_app.delivery_geography import DeliveryGeography, classify_delivery
 from critical_app.document_extract import PARSER_VERSION, delivery_record
 from critical_app.documents import document_path, keep_original, read_protected_original
+from critical_app.jkmscl_covers import reviewed_machinery_extension
 from critical_app.adapters.gem import BID_NUMBER
+from critical_app.adapters.hites import document_route as hites_document_route
 from critical_app.amendment_documents import upload_reference
 from critical_app.amendment_scope import additional_terms
 from critical_app.hll_bathinda_delivery import (
@@ -29,10 +31,11 @@ from critical_app.reviewed_purchase_packages import (
     VIJAYPUR_ITEM, VIJAYPUR_ORIGINAL, VIJAYPUR_REFERENCE, VIJAYPUR_SPEC_EXCERPT, VIJAYPUR_SPEC_URLS, VIJAYPUR_SPECIFICATION,
     vijaypur_purchase, without_package_binding,
 )
-from critical_app.reviewed_originals import matching_reviewed_original
+from critical_app.reviewed_originals import HITES_JHAJJAR_2026, matching_reviewed_original
 from critical_app.reviewed_gem_packages import (
     OBRA_ITEM, OBRA_LINKS, OBRA_ORIGINAL, OBRA_REFERENCE, OBRA_TERMS,
-    RAIPUR_ITEM, RAIPUR_LINKS, RAIPUR_ORIGINAL, RAIPUR_REFERENCE,
+    PUDUCHERRY_ORIGINAL, PUDUCHERRY_REFERENCE, RAIPUR_ITEM, RAIPUR_LINKS, RAIPUR_ORIGINAL, RAIPUR_REFERENCE,
+    RAIPUR_TERMS, SMGS_CONSUMABLES_ORIGINAL, SMGS_CONSUMABLES_REFERENCE, puducherry_delivery,
 )
 from critical_app.submission_windows import record_submission_window
 
@@ -269,11 +272,26 @@ def official_package_links(conn, tender_id, original_digest, expected_links):
 
 
 def reviewed_gem_package(conn, tender, findings, reference, digest):
+    identity = reference, digest
+    if identity == (PUDUCHERRY_REFERENCE, PUDUCHERRY_ORIGINAL):
+        return puducherry_delivery(findings)
     if findings.get("items"):
         return findings
-    identity = reference, digest
     if identity == (RAIPUR_REFERENCE, RAIPUR_ORIGINAL):
         if official_package_links(conn, tender["id"], digest, RAIPUR_LINKS):
+            base = {"items": [], "destinations": findings.get("destinations", [])}
+            matched = [row for row in base["destinations"] if row["location"] == "Page 2"
+                       and row["address"] == "i.e. Trauma & Emergency" and row.get("delivery_days") == 120]
+            if len(base["destinations"]) == len(matched) == 1:
+                allocation = delivery_record(
+                    "Department of Trauma & Emergency, AIIMS Raipur, Tatibandh, Chhattisgarh",
+                    "Original page 2 · buyer terms · AIIMS Raipur Citizens' Charter page 4", 20,
+                    delivery_days=120, excerpt=matched[0]["excerpt"],
+                    item_description=RAIPUR_ITEM["description"], item_location=RAIPUR_ITEM["location"],
+                    item_declared_quantity=20,
+                )
+                return {**findings, "items": [RAIPUR_ITEM], "destinations": [allocation],
+                        "reviewed_delivery_geography": True, "reviewed_original_base": base}
             return {**findings, "items": [RAIPUR_ITEM], "reviewed_original_base": {"items": []}}
     if identity == (OBRA_REFERENCE, OBRA_ORIGINAL):
         if official_package_links(conn, tender["id"], digest, OBRA_LINKS):
@@ -290,11 +308,43 @@ def reviewed_gem_package(conn, tender, findings, reference, digest):
     return findings
 
 
+def persist_hites_lots(conn, job, tender, step, findings, digest, observed_at):
+    """Retain explicit CPPP lot identities without displacing a reviewed chronology."""
+    original = findings.get("reviewed_original_base") or findings
+    printed = original.get("fields", {}).get("bid_reference", {}).get("value", "").upper()
+    url = step["url"]
+    if (step["kind"] != "document" or tender["source_key"] != "hites" or url != tender["url"]
+            or not hites_document_route(url) or not printed.startswith("HITES/")
+            or printed != tender["official_id"].upper() or findings.get("document_role") == "corrigendum"):
+        return
+    for lot in findings.get("lots", ()):
+        key = lot["lot_key"]
+        if not re.fullmatch(r"20\d{2}_(?:HITE|HITES|HLL)_\d{4,9}_\d{1,4}", key):
+            continue
+        day, exact = indian_deadline(lot.get("deadline"))
+        conn.execute(text("""
+            INSERT INTO tender_lots(tender_id,source_key,lot_key,lot_label,deadline_date,deadline_at,
+                                    official_url,source_digest,observed_at,evidence)
+            VALUES (:id,'hites',:key,:label,:day,:exact,:url,:digest,
+                    coalesce(:at,clock_timestamp()),CAST(:evidence AS jsonb))
+            ON CONFLICT (tender_id,source_key,lot_key) DO UPDATE SET
+                deadline_date=excluded.deadline_date, deadline_at=excluded.deadline_at,
+                official_url=excluded.official_url, source_digest=excluded.source_digest,
+                observed_at=excluded.observed_at, evidence=excluded.evidence
+            WHERE tender_lots.deadline_at IS NULL AND excluded.deadline_date IS NOT NULL
+              AND (tender_lots.deadline_date IS NULL OR
+                   (tender_lots.deadline_date=excluded.deadline_date AND excluded.deadline_at IS NOT NULL))
+        """), {"id": tender["id"], "key": key, "label": lot["lot_label"], "day": day, "exact": exact,
+               "url": url, "digest": digest, "at": observed_at,
+               "evidence": json.dumps({**lot, "parent_reference": printed, "parser_version": PARSER_VERSION})})
+        evidence(conn, job, "published_lot", key, lot["location"], lot["excerpt"], url, digest, observed_at)
+        if day:
+            evidence(conn, job, "published_lot_deadline", f"{key}: {lot['deadline']}", lot["location"],
+                     lot["excerpt"], url, digest, observed_at)
+
+
 def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, schedule_related=None, observed_at=None):
     findings = without_package_binding(findings)
-    if base := findings.get("reviewed_original_base"):
-        findings = {key: value for key, value in findings.items() if key != "reviewed_original_base"}
-        findings.update(base)
     reviewed = matching_reviewed_original(tender, step, digest)
     if kind != "pdf":
         reviewed = None
@@ -304,17 +354,22 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         fields = {
             **findings.get("fields", {}),
             "bid_reference": {"value": reviewed.reference, "location": reviewed.first_page},
-            "publication_date": {"value": reviewed.published, "location": reviewed.first_page},
-            "submission_deadline": {"value": reviewed.original_deadline, "location": reviewed.first_page},
+            "submission_deadline": {"value": reviewed.original_deadline, "location": reviewed.deadline_page or reviewed.first_page},
         }
+        if reviewed.published:
+            fields["publication_date"] = {"value": reviewed.published, "location": reviewed.first_page}
+        else:
+            fields.pop("publication_date", None)
+        item_page = reviewed.item_page or reviewed.first_page
         items = [{"description": description, "category": category, "quantity": quantity, "unit": "units",
-                  "location": reviewed.first_page} for description, category, quantity in reviewed.lines]
+                  "location": item_page} for description, category, quantity in reviewed.lines]
         addresses = [
             delivery_record(
                 reviewed.destination, reviewed.delivery_page, quantity, excerpt=reviewed.delivery_clause,
-                item_description=description, item_location=reviewed.first_page, item_declared_quantity=quantity,
+                delivery_days=reviewed.delivery_days,
+                item_description=description, item_location=item_page, item_declared_quantity=quantity,
             )
-            for description, _, quantity in reviewed.lines
+            for description, _, quantity in reviewed.lines if reviewed.destination
         ]
         findings = {**findings, "fields": fields, "items": items, "destinations": addresses,
                     "reviewed_original_base": base,
@@ -335,9 +390,10 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         year, number = short_hll_reference.groups()
         if reference in {f"GEM/{year}/B/{number}", f"GEM/{year}/R/{number}"}:
             expected = reference
-    if step["kind"] != "related" and conn.scalar(text("""
+    attachment = conn.scalar(text("""
         SELECT EXISTS(SELECT FROM attachment_inspections WHERE url=:url AND digest=:digest)
-    """), {"url": step["url"], "digest": digest}):
+    """), {"url": step["url"], "digest": digest})
+    if step["kind"] != "related" and attachment:
         if legal_attachment_reference(conn, findings) != expected:
             return "partial", "SUPPORTING_EVIDENCE_ONLY", "The attachment is supporting evidence. The primary tender and delivery schedule need independent verification."
         step = {**step, "kind": "related"}
@@ -350,6 +406,15 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     if reference == expected and kind == "pdf" and step["kind"] == "document" and url == tender["url"]:
         findings = reviewed_gem_package(conn, tender, findings, reference, digest)
         addresses = findings.get("destinations", [])
+        if (reference, digest) == (SMGS_CONSUMABLES_REFERENCE, SMGS_CONSUMABLES_ORIGINAL):
+            evidence(conn, job, "purchase_scope_non_qualifying", reference, "Pages 1 and 4–6",
+                     "The complete five-line purchase lists circuits, tubing, interfaces and cannulas for SMGS Hospital.",
+                     url, digest)
+        if findings.get("reviewed_delivery_geography") and (reference, digest) == (RAIPUR_REFERENCE, RAIPUR_ORIGINAL):
+            evidence(conn, job, "delivery_campus_review", "AIIMS Raipur",
+                     "Buyer terms · purchaser contact",
+                     "The exact buyer terms identify the Tatibandh campus. The original sends delivery to its Trauma and Emergency Department.",
+                     RAIPUR_TERMS, RAIPUR_LINKS[RAIPUR_TERMS])
     if reference == expected == VIJAYPUR_REFERENCE and digest == VIJAYPUR_ORIGINAL and step["kind"] == "document":
         specifications = official_package_links(conn, tender["id"], digest, dict.fromkeys(VIJAYPUR_SPEC_URLS, VIJAYPUR_SPECIFICATION))
         resolved = vijaypur_purchase(findings, reference=reference, original_digest=digest, specifications=specifications)
@@ -395,23 +460,53 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     filename = unquote(PurePosixPath(urlsplit(url).path).name)[:160]
     if not filename.lower().endswith("."+kind):
         filename += "."+kind
-    keep_original(document_path(digest), blob)
+    if job["action"] == "reprocess_saved":
+        if read_protected_original(digest) != blob:
+            return "partial", "DOCUMENT_ERROR", "The saved original could not be verified by checksum."
+    else:
+        keep_original(document_path(digest), blob)
+    extraction_failed = any("extraction failed" in note.casefold() or note.startswith(("OCR failed", "OCR was paused"))
+                            for note in findings["notes"])
     conn.execute(text("""
         INSERT INTO document_files(digest,kind,bytes,findings) VALUES (:digest,:kind,:size,CAST(:findings AS jsonb))
         ON CONFLICT(digest) DO UPDATE SET findings=excluded.findings
-        WHERE (NOT (document_files.findings ? 'matched_purchase_specifications')
+        WHERE NOT :extraction_failed
+          AND (NOT (document_files.findings ? 'matched_purchase_specifications')
                OR (excluded.findings ? 'matched_purchase_specifications'))
           AND (document_files.findings->>'parser_version' IS DISTINCT FROM excluded.findings->>'parser_version'
+               OR ((excluded.findings ? 'reviewed_jkmscl_machinery') AND
+                   NOT (document_files.findings ? 'reviewed_jkmscl_machinery'))
+               OR ((excluded.findings ? 'reviewed_original_base') AND
+                   NOT (document_files.findings ? 'reviewed_original_base'))
+               OR ((excluded.findings ? 'reviewed_delivery_geography') AND
+                   (document_files.findings->'destinations') IS DISTINCT FROM (excluded.findings->'destinations'))
                OR ((excluded.findings ? 'matched_purchase_specifications') AND
                    NOT (document_files.findings ? 'matched_purchase_specifications'))
                OR EXISTS (SELECT FROM jsonb_array_elements_text(document_files.findings->'notes') AS note(value)
                           WHERE note.value ILIKE '%failed%' OR note.value LIKE 'OCR was paused%'))
-    """), {"digest":digest, "kind":kind, "size":len(blob), "findings":json.dumps(findings)})
-    conn.execute(text("""
-        INSERT INTO tender_documents(tender_id,digest,filename,source_url,provenance)
-        VALUES (:id,:digest,:name,:url,'official_retrieval')
-        ON CONFLICT(tender_id,digest,source_url) DO UPDATE SET provenance='official_retrieval'
-    """), {"id":tender["id"], "digest":digest, "name":filename, "url":url})
+    """), {"digest":digest, "kind":kind, "size":len(blob), "findings":json.dumps(findings),
+           "extraction_failed": extraction_failed})
+    if job["action"] != "reprocess_saved":
+        conn.execute(text("""
+            INSERT INTO tender_documents(tender_id,digest,filename,source_url,provenance)
+            VALUES (:id,:digest,:name,:url,'official_retrieval')
+            ON CONFLICT(tender_id,digest,source_url) DO UPDATE SET provenance='official_retrieval'
+        """), {"id":tender["id"], "digest":digest, "name":filename, "url":url})
+    if reviewed_machinery_extension(tender, step, kind, digest) and conn.scalar(text("""
+        SELECT EXISTS (
+            SELECT FROM source_observations o
+            CROSS JOIN LATERAL jsonb_array_elements(o.payload->'linked_notices') link
+            WHERE o.source_key='jkmscl' AND o.tender_id=:id AND o.payload->>'url'=:original
+              AND link->>'url'=:amendment
+        )
+    """), {"id": tender["id"], "original": tender["url"], "amendment": url}):
+        evidence(conn, job, "official_amendment_submission_deadline", "2026-12-15T16:00:00+05:30",
+                 "Page 1 · Corrigendum clause 1", "Revised submission deadline in the signed issuer notice.",
+                 url, digest, observed_at)
+        evidence(conn, job, "unreviewed_amendment_terms", "Review required", "Page 1 · Corrigendum and notes",
+                 "The issuer describes the matter as sub judice and requires bids to be uploaded again. The notice cites 24 April and the cover dates the same reference 25 April.",
+                 url, digest, observed_at)
+        return "partial", "MATERIAL_AMENDMENT_REVIEW", "Published extension saved. Confirm the current legal position, amended BOQs and delivery schedule."
     if snapshot:
         return persist_buyer_snapshot(conn, job, tender, snapshot, url, digest, observed_at)
     if notice and (not reference or reference != notice.get("reference")):
@@ -420,17 +515,42 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         return "partial","IDENTITY_UNCONFIRMED","The document did not confirm the listed issuer ID."
     if step["kind"] == "related" and reference != expected:
         return "partial","IDENTITY_UNCONFIRMED","The linked notice needs an explicit matching tender reference."
+    # A programme with explicit lots does not establish a parent-level legal
+    # outcome. Even a subsequent linked document may name just one of its lots.
+    lot_scope = bool(findings.get("lots") or (reviewed and reviewed.per_lot_deadlines) or
+                     (tender["source_key"] == HITES_JHAJJAR_2026.source
+                      and tender["official_id"] == HITES_JHAJJAR_2026.listing_id
+                      and tender["url"] == HITES_JHAJJAR_2026.url))
+    if not lot_scope and tender["source_key"] == "hites":
+        lot_scope = conn.scalar(text("SELECT EXISTS(SELECT FROM tender_lots WHERE tender_id=:id AND source_key='hites')"),
+                                {"id": tender["id"]})
+    lot_legal_fields = {"declared_status", "submission_deadline", "submission_start", "revised_deadline",
+                        "revised_opening", "amendment_date"}
     for key, item in fields.items():
-        evidence(conn, job, key, item["value"], item["location"],
+        evidence(conn, job, "lot_scope_" + key if lot_scope and key in lot_legal_fields else key,
+                 item["value"], item["location"],
                  findings.get("field_excerpts", {}).get(key) or item["value"], url, digest)
+    if reviewed and reviewed.scope_note:
+        evidence(conn, job, "purchase_scope_review", reviewed.reference,
+                 reviewed.item_page or reviewed.first_page, reviewed.scope_note, url, digest)
     if findings["notes"]:
         for note in findings["notes"]:
             evidence(conn,job,"extraction_note",note,"Document extraction",note,url,digest)
-    if any(n.startswith("Conflicting values for") for n in findings["notes"]):
+    if findings.get("review_required") or any(n.startswith("Conflicting values for") for n in findings["notes"]):
         mark_conflict(conn, job, "The document contains conflicting labeled fields.", url, digest)
         return "partial","FIELD_CONFLICT","Conflicting document fields require review."
     if any("extraction failed" in note.lower() for note in findings["notes"]):
         return "partial", "EXTRACTION_FAILED", "The official document was retained, but extraction failed."
+    if attachment and job["action"] == "reprocess_saved":
+        return "partial", "MATERIAL_AMENDMENT_REVIEW", "Matched attachment fields retained. Review the exact terms and dates before changing legal status."
+    if findings.get("lots"):
+        persist_hites_lots(conn, job, tender, step, findings, digest, observed_at)
+    if lot_scope and (notice or step["kind"] == "related" or findings.get("document_role") == "corrigendum"
+                      or fields.keys() & {"declared_status", "revised_deadline", "revised_opening"}):
+        evidence(conn, job, "unreviewed_amendment_terms", "Review required", "Lot-specific legal scope",
+                 "The programme has explicit lots. A separately attributable legal notice is required for each affected lot.",
+                 url, digest, observed_at)
+        return "partial", "MATERIAL_AMENDMENT_REVIEW", "Lot-specific legal fields retained; parent status and deadline unchanged."
     if findings.get("reverse_auction"):
         return "partial", "RA_STAGE_UNVERIFIED", "The official reverse-auction schedule and parent bid are recorded. The effective auction stage and supplier eligibility require separate evidence."
     if BID_NUMBER.fullmatch(expected) and "/R/" in expected:
@@ -474,7 +594,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     terminal_verified = terminal and explicit_terminal(
         conn, job, tender, status, dated, bool(reference and reference == expected), url, digest,
     )
-    if step["kind"] == "related" or revised:
+    if step["kind"] == "related" or revised or findings.get("document_role") == "corrigendum":
         if reference != expected or not reference:
             return "partial", "IDENTITY_UNCONFIRMED", "The amendment needs a matching official tender reference."
         if not publication_stamp(dated):
@@ -501,11 +621,12 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
             return "partial", "DUPLICATE_REFERENCE", "The official document is saved. Review the matching canonical tender before counting its equipment."
         else:
             conn.execute(text("UPDATE tenders SET verified_reference=:ref WHERE id=:id"), {"id":tender["id"],"ref":reference})
-    deadline_valid = True
+    deadline_valid = not lot_scope
     if "submission_deadline" in fields:
-        if reviewed and reviewed.per_lot_deadlines:
-            evidence(conn, job, "original_deadline", value("submission_deadline"), reviewed.first_page,
+        if lot_scope:
+            evidence(conn, job, "original_deadline", value("submission_deadline"), fields["submission_deadline"]["location"],
                      "Original programme deadline. Current submission dates must be verified for each exact lot.", url, digest)
+            deadline_valid = False
         else:
             deadline_valid = (not dated or bool(publication_stamp(dated))) and explicit_deadline(
                 conn, job, tender, fields["submission_deadline"], url, digest,
@@ -518,11 +639,17 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
                                      observed_at=observed_at, source_url=url, digest=digest,
                                      location=fields["submission_start"]["location"])
     if not tender["manual_legal"]:
+        base = findings.get("reviewed_original_base", {}).get("destinations", [])
+        original_consignee = " / ".join(dict.fromkeys(d["address"] for d in base))[:1200] or None
+        replace_reviewed_consignee = (
+            not tender["manual_review"] and bool(findings.get("reviewed_delivery_geography"))
+            and original_consignee is not None and tender["consignee"] == original_consignee
+        )
         conn.execute(text("""UPDATE tenders SET buyer=CASE WHEN lower(btrim(coalesce(buyer,''))) IN ('','n/a','na','not available')
             THEN coalesce(:buyer,buyer) ELSE buyer END,
             consignee=CASE WHEN :contractual THEN coalesce(:consignee,consignee) ELSE coalesce(consignee,:consignee) END
             WHERE id=:id"""), {"id":tender["id"], "buyer":value("buyer") or None,
-            "contractual": bool(findings.get("matched_hll_delivery_schedule")),
+            "contractual": bool(findings.get("matched_hll_delivery_schedule")) or replace_reviewed_consignee,
             "consignee":" / ".join(dict.fromkeys(d["address"] for d in addresses))[:1200] or None})
     matched_regions = set()
     evidence(conn, job, "delivery_document_reviewed", len(addresses), "Original document",
@@ -544,7 +671,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         if geography.reference_url:
             detail += f" Geography reference {geography.reference_url}"
         evidence(conn,job,field,geography.state or "Unknown",location,detail,delivery_url,delivery_digest)
-        for key in ("consignee_name", "institution", "district", "pin_code", "quantity"):
+        for key in ("consignee_name", "institution", "city", "district", "pin_code", "quantity"):
             item = destination.get(key)
             if item not in (None, ""):
                 evidence(conn,job,f"delivery_{key}",item,location,excerpt,delivery_url,delivery_digest)

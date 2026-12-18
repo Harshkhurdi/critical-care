@@ -11,7 +11,6 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from critical_app.adapters.aiims_jammu import JAMMU_RECORD_ENABLED
 from critical_app.adapters.listings import GEM_ISSUER_REFERENCE
 from critical_app.database import database_engine
 from critical_app.document_extract import extract_document
@@ -47,9 +46,9 @@ def save_import(name, kind, url, blob):
             connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope,101))"),
                                {"scope": namespace})
             if is_gem:
-                saved = connection.scalar(text(f"""
+                saved = connection.scalar(text("""
                     SELECT id FROM tenders t
-                    WHERE {JAMMU_RECORD_ENABLED} AND (
+                    WHERE (
                         verified_reference=:ref OR (identity_namespace=:scope AND upper(official_id)=:ref)
                         OR (source_key IN ('gem','gem-global','aiims-bilaspur','hll','icmr','manual-import')
                         AND upper(official_id)=:ref)

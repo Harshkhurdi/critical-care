@@ -80,7 +80,7 @@ def test_nic_rolling_sample_keeps_jammu_equipment_and_generic_purchase_candidate
 
 
 def test_registry_limits_fetch_to_verified_urls(monkeypatch):
-    assert "aiims-jammu" in ADAPTERS
+    assert "aiims-jammu" not in ADAPTERS
     assert "gem" in ADAPTERS
     assert "aiims-bathinda" not in ADAPTERS
     adapter = ADAPTERS["aiims-bilaspur"]

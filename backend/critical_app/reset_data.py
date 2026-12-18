@@ -17,13 +17,13 @@ CONFIRMATION = "RESET COLLECTED TENDER DATA"
 PENDING = "reset-progress.json"
 FINAL = "last-reset.json"
 TABLES = (
-    "tender_submission_windows",
+    "tender_submission_windows", "tender_lots",
     "verification_steps", "verification_evidence", "verification_jobs", "verification_source_cache", "verification_listing_changes",
     "tenders", "source_observations", "tender_items", "tender_regions", "tender_verifications", "listing_verification_checks",
     "processing_measurements", "attachment_measurements", "attachment_page_checkpoints", "attachment_inventory_checkpoints",
     "attachment_review_decisions", "attachment_parents", "attachment_inspections",
     "document_files", "tender_documents", "manual_review_decisions", "scan_assistance",
-    "scan_workers", "scan_events", "scan_pages", "scan_hosts", "scan_sources", "scans",
+    "portal_route_revalidations", "portal_listing_holds", "scan_workers", "scan_events", "scan_pages", "scan_hosts", "scan_sources", "scans",
 )
 STEPS = (
     "Workers stopped", "Backup choice completed", "Selected records removed", "Protected files removed",

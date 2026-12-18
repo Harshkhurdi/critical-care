@@ -284,10 +284,14 @@ def test_restrictions_and_independent_sources(catalog, client, code, http, retry
     a.fetch_error = FetchError(code, 'Official listing needs attention.', http_status=http, retry_after_seconds=retry)
     uid = start(client)
     assert worker.process_one(uuid4())
+    if code == 'CAPTCHA_REQUIRED':
+        with scans.transaction() as conn:
+            conn.execute("UPDATE scan_hosts SET next_allowed=now()+interval '1 minute' WHERE host='aa.invalid'")
     assert worker.process_one(uuid4())
     assert not worker.process_one(uuid4())
     run = snapshot(client)
-    assert run['status']=='partial' and run['pages_completed']==1
+    assert run['status'] == ('running' if code == 'CAPTCHA_REQUIRED' else 'partial')
+    assert run['pages_completed'] == 1
     assert not run['can_retry']
     assert action(client, uid, 'retry_failed').status_code == 409
     if code == 'RATE_LIMITED':
@@ -298,9 +302,15 @@ def test_restrictions_and_independent_sources(catalog, client, code, http, retry
     if code == 'CAPTCHA_REQUIRED':
         with scans.transaction() as conn:
             assert conn.execute('SELECT count(*) FROM scan_assistance').fetchone() == (1,)
+        a.fetch_error = None
+        claim = worker.claim_page(uuid4())
+        assert claim.source_key == 'aa' and claim.number == 2
+        assert worker.finish_page(claim, a, a.fetch(a.plan()[1]))
         start(client)
         fresh = next(s for s in snapshot(client)['sources'] if s['key']=='aa')
-        assert fresh['status']=='blocked_captcha' and fresh['pages'][0]['attempts'] == 0
+        assert [(p['status'], p['error_code'], p['attempts']) for p in fresh['pages']] == [
+            ('failed', 'CAPTCHA_REQUIRED', 0), ('pending', None, 0),
+        ]
     elif eligible:
         assert action(client, uid, 'retry_source', 'aa').status_code == 200
         assert worker.claim_page(uuid4()).number == 1
@@ -311,7 +321,10 @@ def test_history_reports_and_manual_work_never_change_a_checkpoint(catalog, clie
     catalog('bb', 1)
     a.fetch_error = FetchError('CAPTCHA_REQUIRED', 'Official listing requires manual intervention.', http_status=403)
     uid = start(client)
-    assert worker.process_one(uuid4()) and worker.process_one(uuid4())
+    assert worker.process_one(uuid4())
+    with scans.transaction() as conn:
+        conn.execute("UPDATE scan_hosts SET next_allowed=now()+interval '1 minute' WHERE host='aa.invalid'")
+    assert worker.process_one(uuid4())
     tasks = client.get('/assistance').json()['tasks']
     assert len(tasks) == 1
     task = tasks[0]
@@ -322,13 +335,39 @@ def test_history_reports_and_manual_work_never_change_a_checkpoint(catalog, clie
     assert client.post(f"/assistance/{task['id']}/actions",json={'action':'resolve'}).status_code==409
     report = client.get(f'/scans/{uid}/report').json()
     assert report['metrics']['unique_candidate_ids']==1 and report['metrics']['downloaded_bytes']==100
-    assert report['scan']['pages_remaining']==2 and report['scan']['status']=='partial'
+    assert report['scan']['pages_remaining']==2 and report['scan']['status']=='running'
     assert action(client,uid,'retry_failed').status_code==409
+    a.fetch_error = None
+    expire_gates()
+    assert worker.process_one(uuid4())
+    with scans.transaction() as conn:
+        conn.execute("UPDATE scan_hosts SET next_allowed=now()+interval '1 minute'")
     newer = start(client)
-    assert not worker.claim_page(uuid4())  # Both portal hold and second host's minimum interval still apply.
+    assert not worker.claim_page(uuid4())
     rows = client.get('/scans/history').json()['scans']
     assert [row['id'] for row in rows]==[str(newer), str(uid)]
-    assert rows[1]['pages_completed']==1
+    assert rows[1]['pages_completed']==2
+
+
+def test_cleared_route_can_retry_after_the_hold_reason_changes(catalog, client):
+    catalog('one', 1)
+    run = start(client)
+    claim = worker.claim_page(uuid4())
+    assert worker.fail_page(claim, 'ACCESS_DENIED', 'The listing refused access.', http=403)
+    expire_gates()
+    with scans.transaction() as conn:
+        conn.execute("UPDATE portal_listing_holds SET block_code='CAPTCHA_REQUIRED' WHERE host=%s", (claim.host,))
+    assert not snapshot(client)['can_retry']
+    with scans.transaction() as conn:
+        conn.execute('UPDATE portal_listing_holds SET cleared_at=now() WHERE host=%s', (claim.host,))
+        conn.execute("UPDATE scan_hosts SET block_code='ROBOTS_DISALLOWED' WHERE host=%s", (claim.host,))
+    assert not snapshot(client)['can_retry']
+    with scans.transaction() as conn:
+        conn.execute('UPDATE scan_hosts SET block_code=NULL WHERE host=%s', (claim.host,))
+    page, = snapshot(client)['sources'][0]['pages']
+    assert page['error_code'] == 'ACCESS_DENIED' and page['can_retry']
+    assert action(client, run, 'retry_source', 'one').is_success
+    assert worker.claim_page(uuid4()).page_key == claim.page_key
 
 
 def test_deep_includes_every_quick_source_only_if_work_expands(catalog, client):
@@ -353,7 +392,8 @@ def test_cancelled_response_still_protects_portal(catalog, client, code, http, d
     assert worker.claim_page(uuid4()) is None
     with scans.transaction() as conn:
         gate = conn.execute("SELECT block_code,next_allowed>=now()+interval '59 minutes',lease_token FROM scan_hosts").fetchone()
-        assert gate == ((None,True,None) if delay else (code,None,None))
+        assert gate == (None, bool(delay), None)
+        assert conn.execute('SELECT block_code FROM portal_listing_holds').fetchall() == ([] if delay else [(code,)])
         status = conn.execute('SELECT status,error_code FROM scan_pages WHERE scan_id=%s',(old,)).fetchone()
         assert status == ('cancelled',None)
         assert conn.execute('SELECT count(*) FROM source_observations').fetchone()==(0,)

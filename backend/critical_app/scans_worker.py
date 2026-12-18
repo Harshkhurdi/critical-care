@@ -3,7 +3,7 @@ import logging
 import random
 import signal
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from time import monotonic
 from urllib.parse import urlsplit
@@ -15,10 +15,23 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from critical_app.auto_verify_sources import AUTOMATIC_SOURCES
 from critical_app.processing_metrics import measure, measure_job
-from critical_app.adapters.aiims_jammu import IDENTITY_PREFIX as JAMMU_IDENTITY_PREFIX, JAMMU_RECORD_ENABLED
-from critical_app.scans import adapters, event, save_listing_comparison, settle, transaction
+from critical_app.adapters.aiims_jammu import (
+    DIRECT_JAMMU_AUTOMATION_ENABLED, IDENTITY_PREFIX as JAMMU_IDENTITY_PREFIX, JAMMU_RECORD_ENABLED,
+)
+from critical_app.adapters.hites_archive import RELATED_HOST_REVIEW
+from critical_app.adapters.hll import current_position as hll_position, first_party_url as hll_first_party_url
+from critical_app.adapters.types import FetchError
+from critical_app.portal_route_policy import (
+    LEGACY_HLL_HOLD_PAGE_KEY, blocked_resource_sql, is_route_hold, record_listing_hold, revoke_route_clearance,
+)
+from critical_app.scans import (
+    HITES_API_HOST, adapters, event, hites_api_listing_sql, legacy_hites_gate_sql, save_listing_comparison,
+    scan_block_code_sql, scan_request_host, scan_request_host_sql, settle, transaction,
+)
+from critical_app.source_capabilities import DIRECT_OPT_IN_SOURCES
 from critical_app.verification_recovery import (
-    HOLD_CODES, LATEST_JOB_SQL, OUTSIDE_TARGET_SQL, PORTALS_AVAILABLE_SQL, RECOVERY_WINDOW_SQL,
+    EFFECTIVE_STATUS_JOIN, HOLD_CODES, LATEST_JOB_SQL, OUTSIDE_TARGET_SQL, PORTALS_AVAILABLE_SQL, RECOVERY_WINDOW_SQL,
+    enabled_sources,
     TRANSIENT as VERIFICATION_TRANSIENT,
 )
 
@@ -65,12 +78,47 @@ def claim_page(worker_id):
                   source=page['source_key'], number=page['page_number'])
         if scan['status'] == 'paused':
             return None
-        blocked = cur.execute("""UPDATE scan_pages p SET status='failed',error_code=h.block_code,
-            detail='Automated access is on hold for this portal.' FROM scan_hosts h
-            WHERE p.scan_id=%s AND p.status='pending' AND h.host=p.host AND h.block_code IS NOT NULL
-            RETURNING source_key,page_number,error_code""", (scan_id,)).fetchall()
+        restricted_sources = cur.execute("""
+            UPDATE scan_pages p SET status='failed',error_code='SOURCE_DISABLED',
+                detail='This source is disabled or requires manual access.'
+            FROM sources s WHERE p.source_key=s.key AND p.scan_id=%s AND p.status='pending'
+                AND (s.status IN ('user_disabled','permission_required','manual_only')
+                     OR (s.key=ANY(%s) AND NOT s.direct_opt_in))
+            RETURNING p.source_key,p.page_number
+        """, (scan_id, sorted(DIRECT_OPT_IN_SOURCES))).fetchall()
+        for page in restricted_sources:
+            event(conn, scan_id, 'access_blocked', 'This source is disabled or requires manual access.',
+                  source=page['source_key'], number=page['page_number'], code='SOURCE_DISABLED')
+        if restricted_sources:
+            settle(conn, scan_id, scan['status'])
+        if not DIRECT_JAMMU_AUTOMATION_ENABLED:
+            disabled = cur.execute("""UPDATE scan_pages SET status='failed',error_code='USER_DISABLED',
+                detail='The separate AIIMS Jammu register is disabled.'
+                WHERE scan_id=%s AND source_key='aiims-jammu' AND status='pending'
+                RETURNING page_number""", (scan_id,)).fetchall()
+            for page in disabled:
+                event(conn, scan_id, 'access_blocked', 'The separate AIIMS Jammu register is disabled.',
+                      source='aiims-jammu', number=page['page_number'], code='USER_DISABLED')
+            if disabled:
+                settle(conn, scan_id, scan['status'])
+        # An older queued HITES page may still identify its public entry point as the host.
+        cur.execute(f"""INSERT INTO scan_hosts(host) SELECT %s WHERE EXISTS (
+            SELECT FROM scan_pages p WHERE p.scan_id=%s AND p.status='pending' AND {hites_api_listing_sql()}
+        ) ON CONFLICT DO NOTHING""", (HITES_API_HOST, scan_id))
+        blocked = cur.execute(f"""
+            WITH gated AS (
+                SELECT p.source_key,p.page_key,{scan_block_code_sql()} AS code
+                FROM scan_pages p JOIN scan_hosts h ON h.host={scan_request_host_sql()}
+                {legacy_hites_gate_sql()}
+                WHERE p.scan_id=%s AND p.status='pending'
+            )
+            UPDATE scan_pages p SET status='failed',error_code=gated.code,
+                detail='Automated access is on hold for this listing.' FROM gated
+            WHERE p.scan_id=%s AND p.status='pending' AND p.source_key=gated.source_key AND p.page_key=gated.page_key
+                AND gated.code IS NOT NULL
+            RETURNING p.source_key,p.page_number,p.error_code""", (scan_id, scan_id)).fetchall()
         for page in blocked:
-            event(conn, scan_id, 'access_blocked', 'Automated access is on hold for this portal.',
+            event(conn, scan_id, 'access_blocked', 'Automated access is on hold for this listing.',
                   source=page['source_key'], number=page['page_number'], code=page['error_code'])
         if blocked:
             settle(conn, scan_id, scan['status'])
@@ -79,26 +127,29 @@ def claim_page(worker_id):
             return None
         # Oldest source activity first, then its smallest unfinished page. Serialize
         # host access across sources and scans, including abandoned in-flight requests.
-        page = cur.execute("""SELECT p.* FROM scan_pages p JOIN scan_hosts h USING(host)
-            WHERE p.scan_id=%s AND p.status='pending' AND h.block_code IS NULL AND
-                  (h.lease_until IS NULL OR h.lease_until <= clock_timestamp()) AND
-                  (h.next_allowed IS NULL OR h.next_allowed <= clock_timestamp())
+        page = cur.execute(f"""SELECT p.*,h.host AS request_host FROM scan_pages p JOIN scan_hosts h
+                ON h.host={scan_request_host_sql()}
+            {legacy_hites_gate_sql()}
+            WHERE p.scan_id=%s AND p.status='pending' AND {scan_block_code_sql()} IS NULL AND
+                  coalesce(greatest(h.lease_until,legacy.lease_until)<=clock_timestamp(),true) AND
+                  coalesce(greatest(h.next_allowed,legacy.next_allowed)<=clock_timestamp(),true)
             ORDER BY (SELECT max(q.last_attempt) FROM scan_pages q WHERE q.scan_id=p.scan_id AND q.source_key=p.source_key)
                       NULLS FIRST,p.page_number,p.source_key FOR UPDATE OF p,h SKIP LOCKED LIMIT 1""", (scan_id,)).fetchone()
         if not page:
             return None
         token = uuid4()
-        params = (token, timedelta(seconds=LEASE_SECONDS), worker_id, scan_id, page['source_key'], page['page_key'])
-        cur.execute("""UPDATE scan_pages SET status='running',lease_token=%s,lease_until=clock_timestamp()+%s,
+        params = (page['request_host'], token, timedelta(seconds=LEASE_SECONDS), worker_id, scan_id,
+                  page['source_key'], page['page_key'])
+        cur.execute("""UPDATE scan_pages SET host=%s,status='running',lease_token=%s,lease_until=clock_timestamp()+%s,
             worker_id=%s,attempts=attempts+1,first_attempt=coalesce(first_attempt,clock_timestamp()),last_attempt=clock_timestamp()
             WHERE scan_id=%s AND source_key=%s AND page_key=%s""", params)
         cur.execute('UPDATE scan_hosts SET lease_token=%s,lease_until=clock_timestamp()+%s WHERE host=%s',
-                    (token, timedelta(seconds=LEASE_SECONDS), page['host']))
+                    (token, timedelta(seconds=LEASE_SECONDS), page['request_host']))
         cur.execute("UPDATE scans SET status='running' WHERE id=%s", (scan_id,))
         event(conn, scan_id, 'page_started', 'Retrieving the official listing.', source=page['source_key'],
               number=page['page_number'], attempt=page['attempts']+1)
         return Claim(scan_id, page['source_key'], page['page_key'], page['page_number'], page['url'],
-                     page['host'], token, page['attempts']+1)
+                     page['request_host'], token, page['attempts']+1)
 
 
 def lock_claim(conn, claim):
@@ -114,6 +165,50 @@ def lock_claim(conn, claim):
     return None
 
 
+def hll_detail_hold_until(conn, claim, url):
+    row = conn.execute("""
+        SELECT cooldown_until FROM portal_listing_holds
+        WHERE host=%s AND source_key='hll' AND page_key=%s AND url=%s AND method='GET'
+    """, (claim.host, LEGACY_HLL_HOLD_PAGE_KEY, url)).fetchone()
+    return row[0] if row else None
+
+
+def authorize_hll_detail(claim, url):
+    if not hll_first_party_url(url, "/tender/view/reference/") or urlsplit(url).netloc != claim.host:
+        raise FetchError("UNSUPPORTED_ROUTE", "The HLL detail URL is outside the reviewed register host.")
+    held = blocked_resource_sql(host="h.host", url="op.url", page_key="op.page_key", source_key="'hll'")
+    lost = FetchError("LEASE_EXPIRED", "The scanner no longer owns the HLL request lease.")
+    lease_duration = timedelta(seconds=LEASE_SECONDS)
+    with transaction() as conn:
+        if lock_claim(conn, claim) is None:
+            raise lost
+        gate = conn.execute(f"""
+            SELECT h.block_code,{held} FROM scan_hosts h
+            CROSS JOIN (VALUES (%s::text,%s::text)) op(page_key,url)
+            WHERE h.host=%s AND h.lease_token=%s AND h.lease_until>clock_timestamp()
+            FOR UPDATE OF h
+        """, (LEGACY_HLL_HOLD_PAGE_KEY, url, claim.host, claim.token)).fetchone()
+        if gate is None:
+            raise lost
+        if gate[0]:
+            return gate[0], None
+        if gate[1]:
+            return gate[1], hll_detail_hold_until(conn, claim, url)
+        # A register contains at most 15 reviewed detail links. Give each admitted
+        # request its own time budget under the original page and host token.
+        host = conn.execute("""
+            UPDATE scan_hosts SET lease_until=clock_timestamp()+%s
+            WHERE host=%s AND lease_token=%s AND lease_until>clock_timestamp()
+        """, (lease_duration, claim.host, claim.token))
+        page = conn.execute("""
+            UPDATE scan_pages SET lease_until=clock_timestamp()+%s
+            WHERE scan_id=%s AND source_key=%s AND page_key=%s
+              AND status='running' AND lease_token=%s AND lease_until>clock_timestamp()
+        """, (lease_duration, claim.scan_id, claim.source_key, claim.page_key, claim.token))
+        if host.rowcount != 1 or page.rowcount != 1:
+            raise lost
+
+
 def append_discovered_pages(conn, claim, adapter, followups, status):
     if not followups:
         return 0
@@ -121,7 +216,7 @@ def append_discovered_pages(conn, claim, adapter, followups, status):
         raise ValueError("Unexpected additional pages from listing adapter.")
     added = 0
     for page in followups:
-        if (page.key == claim.page_key or urlsplit(page.url).hostname != claim.host
+        if (page.key == claim.page_key or scan_request_host(claim.source_key, page) != claim.host
                 or not adapter.accepts_page(page)):
             raise ValueError("Additional page does not belong to this verified listing.")
         inserted = conn.execute("""
@@ -141,6 +236,8 @@ def append_discovered_pages(conn, claim, adapter, followups, status):
 
 
 def queue_listing_verification(conn, source_key, tender_ids):
+    if source_key == "aiims-jammu" and not DIRECT_JAMMU_AUTOMATION_ENABLED:
+        return 0
     available_portals = PORTALS_AVAILABLE_SQL.replace(":sources", "%(sources)s")
     return conn.execute(f"""
         WITH changed AS (
@@ -193,6 +290,7 @@ def queue_listing_verification(conn, source_key, tender_ids):
             ELSE 'Discovered through an official listing. Waiting for document checks.' END
         FROM tenders t LEFT JOIN recorded AS changed ON changed.tender_id=t.id
         LEFT JOIN added_jammu ON added_jammu.tender_id=t.id
+        {EFFECTIVE_STATUS_JOIN}
         {LATEST_JOB_SQL}
         CROSS JOIN LATERAL (SELECT coalesce((%(source_key)s='gem' AND t.deadline_verified AND t.deadline>now()
              AND t.procurement_status IN ('open','unknown') AND t.deadline<=now()+interval '7 days'
@@ -202,6 +300,7 @@ def queue_listing_verification(conn, source_key, tender_ids):
         WHERE %(automatic)s AND t.id::text=ANY(%(tender_ids)s::text[])
             AND t.review_state<>'excluded' AND {JAMMU_RECORD_ENABLED}
             AND t.procurement_status NOT IN ('cancelled','withdrawn')
+            AND official_terminal.status IS NULL
             AND NOT {OUTSIDE_TARGET_SQL}
             AND {available_portals}
             AND coalesce(latest.error_code,'')<>ALL(%(hold)s)
@@ -230,7 +329,7 @@ def queue_listing_verification(conn, source_key, tender_ids):
                            AND j.finished_at>=now()-interval '12 hours')))
         ON CONFLICT DO NOTHING
     """, {"source_key": source_key, "automatic": source_key in AUTOMATIC_SOURCES, "tender_ids": tender_ids,
-          "sources": list(AUTOMATIC_SOURCES), "hold": list(HOLD_CODES),
+          "sources": enabled_sources(), "hold": list(HOLD_CODES),
           "transient": list(VERIFICATION_TRANSIENT)}).rowcount
 
 
@@ -239,12 +338,27 @@ def finish_page(claim, adapter, fetched):
         owner = lock_claim(conn, claim)
         # The portal gate belongs to the request, even if an operator cancelled the page.
         # A subsequently leased host carries another token and cannot be touched here.
-        conn.execute("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
+        released = conn.execute("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
             next_allowed=greatest(next_allowed,clock_timestamp()+interval '2 seconds')
-            WHERE host=%s AND lease_token=%s""", (claim.host, claim.token))
-        if owner is None:
+            WHERE host=%s AND lease_token=%s AND lease_until>clock_timestamp()""",
+            (claim.host, claim.token)).rowcount
+        if owner is None or not released:
             return False
         status,mode = owner
+        permitted = conn.execute("""
+            SELECT FROM sources WHERE key=%s AND status NOT IN ('user_disabled','permission_required','manual_only')
+              AND (key<>ALL(%s) OR direct_opt_in) FOR SHARE
+        """, (claim.source_key, sorted(DIRECT_OPT_IN_SOURCES))).fetchone()
+        if permitted is None:
+            conn.execute("""
+                UPDATE scan_pages SET status='failed',worker_id=NULL,lease_token=NULL,lease_until=NULL,
+                    error_code='SOURCE_DISABLED',detail='The source was disabled while the listing was in progress.'
+                WHERE scan_id=%s AND source_key=%s AND page_key=%s
+            """, (claim.scan_id, claim.source_key, claim.page_key))
+            event(conn, claim.scan_id, 'access_blocked', 'This source is disabled or requires manual access.',
+                  source=claim.source_key, number=claim.number, code='SOURCE_DISABLED')
+            settle(conn, claim.scan_id, status)
+            return False
         if mode == 'verify':
             result = adapter.persist_verify(conn, fetched)
         else:
@@ -256,7 +370,9 @@ def finish_page(claim, adapter, fetched):
             if queued:
                 event(conn, claim.scan_id, 'verification_queued',
                       f'Queued {queued} candidate(s) for official verification.', source=claim.source_key)
-        if mode in {'deep', 'comprehensive'} or mode == 'quick' and getattr(adapter, 'quick_followups', False):
+        if (mode in {'deep', 'comprehensive'}
+                or mode == 'reconcile' and getattr(adapter, 'reconcile_followups', False)
+                or mode == 'quick' and getattr(adapter, 'quick_followups', False)):
             with measure("pagination"):
                 followups = fetched.followups
                 if followups and hasattr(adapter, 'pending_followups'):
@@ -278,32 +394,51 @@ def finish_page(claim, adapter, fetched):
         return True
 
 
-def fail_page(claim, code, detail, *, http=None, retry_after=None):
+def fail_page(claim, code, detail, *, http=None, retry_after=None, host_restriction=False,
+              detail_url=None, detail_retry_at=None):
     transient = code in TRANSIENT or code == 'HTTP_ERROR' and http is not None and (http in (408,429) or 500 <= http < 600)
+    scoped = is_route_hold(code, http) and not host_restriction
+    held_detail = code == "DETAIL_ACCESS_HELD"
+    retryable = transient or held_detail or (scoped and detail_url is not None)
+    if detail_url is not None:
+        detail = f"{detail} HLL detail URL {detail_url}"
     with transaction() as conn:
         owner = lock_claim(conn, claim)
         delay = min(1800, 5 * 2**min(9, claim.attempts-1)) + random.uniform(0, 2)
         # Treat Retry-After as a minimum, even when longer than local backoff.
         seconds = max(delay, retry_after or 0)
-        retry_at = None
+        retry_at = detail_retry_at
         if transient:
             retry_at, = conn.execute('SELECT clock_timestamp()+%s', (timedelta(seconds=seconds),)).fetchone()
+        host_delay = timedelta(seconds=max(2, retry_after or 0))
         host_updated = conn.execute("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
-            next_allowed=greatest(next_allowed,%s),block_code=coalesce(block_code,%s)
-            WHERE host=%s AND lease_token=%s RETURNING host""",
-            (retry_at, code if code in ACCESS_BLOCKS else None, claim.host, claim.token)).fetchone()
-        if host_updated and code == 'CAPTCHA_REQUIRED':
+            next_allowed=greatest(next_allowed,%s,clock_timestamp()+%s),block_code=coalesce(block_code,%s)
+            WHERE host=%s AND lease_token=%s AND lease_until>clock_timestamp() RETURNING host""",
+            (retry_at if transient else None, host_delay, code if code in ACCESS_BLOCKS and not scoped else None,
+             claim.host, claim.token)).fetchone()
+        if not host_updated:
+            return False
+        if scoped:
+            resource = replace(claim, page_key=LEGACY_HLL_HOLD_PAGE_KEY, url=detail_url) if detail_url else claim
+            record_listing_hold(conn, resource, code, retry_after)
+            if detail_url:
+                retry_at = hll_detail_hold_until(conn, claim, detail_url)
+        if code in ACCESS_BLOCKS and (not detail_url or not scoped):
+            revoke_route_clearance(conn, claim)
+        if code == 'CAPTCHA_REQUIRED' and not detail_url:
             conn.execute('''INSERT INTO scan_assistance(scan_id,source_key,page_key,reason) VALUES (%s,%s,%s,%s)
                 ON CONFLICT DO NOTHING''', (claim.scan_id, claim.source_key, claim.page_key, detail))
         if owner is None:
-            if host_updated and (code in ACCESS_BLOCKS or transient):
-                event(conn, claim.scan_id, 'host_restricted', detail, source=claim.source_key, number=claim.number,
+            if code in ACCESS_BLOCKS or transient:
+                event(conn, claim.scan_id,
+                      ('detail_restricted' if detail_url else 'route_restricted') if scoped else 'host_restricted',
+                      detail, source=claim.source_key, number=claim.number,
                       code=code, http=http, attempt=claim.attempts, retry_at=retry_at)
             return False
         status,mode = owner
         conn.execute("""UPDATE scan_pages SET status='failed',lease_token=NULL,lease_until=NULL,worker_id=NULL,
             error_code=%s,detail=%s,http_status=%s,retry_at=%s,retryable=%s
-            WHERE scan_id=%s AND source_key=%s AND page_key=%s""", (code, detail, http, retry_at, transient,
+            WHERE scan_id=%s AND source_key=%s AND page_key=%s""", (code, detail, http, retry_at, retryable,
                                                                    claim.scan_id, claim.source_key, claim.page_key))
         separate_nic_window = claim.page_key.startswith(("closing-today:", "closing-week:")) or claim.page_key == "latest-home"
         independent_query = (mode in {"deep", "comprehensive"}
@@ -312,13 +447,14 @@ def fail_page(claim, code, detail, *, http=None, retry_after=None):
                              and code not in {"HTTP_429", "RATE_LIMITED"} and http != 429)
         independent_jammu_file = (claim.source_key == 'aiims-jammu' and claim.page_key.startswith(JAMMU_IDENTITY_PREFIX)
                                   and code not in ACCESS_BLOCKS and code != "RATE_LIMITED" and http != 429)
-        if independent_jammu_file:
+        if independent_jammu_file or code == RELATED_HOST_REVIEW:
             query_prefix = claim.page_key
         else:
             query_prefix = (claim.page_key.rsplit(":", 1)[0] + ":" if ":" in claim.page_key else claim.page_key) if independent_query else ""
-        conn.execute("""UPDATE scan_pages SET status='deferred' WHERE scan_id=%s AND source_key=%s
-            AND status IN ('pending','paused') AND left(page_key,length(%s))=%s
-        """, (claim.scan_id, claim.source_key, query_prefix, query_prefix))
+        if not scoped and not held_detail:
+            conn.execute("""UPDATE scan_pages SET status='deferred' WHERE scan_id=%s AND source_key=%s
+                AND status IN ('pending','paused') AND left(page_key,length(%s))=%s
+            """, (claim.scan_id, claim.source_key, query_prefix, query_prefix))
         event(conn, claim.scan_id, 'page_failed', detail, source=claim.source_key, number=claim.number,
               code=code, http=http, attempt=claim.attempts, retry_at=retry_at)
         settle(conn, claim.scan_id, status)
@@ -339,17 +475,36 @@ def process_one(worker_id):
 
 
 def process_claim(claim, adapter):
-    from critical_app.adapters import FetchError, PageSpec
+    from critical_app.adapters import PageSpec
+
+    detail_url = None
+    detail_retry_at = None
+
+    def guard_detail(url):
+        nonlocal detail_url, detail_retry_at
+        detail_url = None
+        blocked = authorize_hll_detail(claim, url)
+        detail_url = url
+        if blocked:
+            code, detail_retry_at = blocked
+            raise FetchError("DETAIL_ACCESS_HELD", f"Official HLL detail request is on hold ({code}).")
 
     try:
         with measure("listing_fetch_and_parse") as stage:
-            fetched = adapter.fetch(PageSpec(key=claim.page_key, number=claim.number, url=claim.url))
+            page = PageSpec(key=claim.page_key, number=claim.number, url=claim.url)
+            if claim.source_key == "hll" and hll_position(claim.url) is not None:
+                fetched = adapter.fetch(page, before_detail=guard_detail)
+            else:
+                fetched = adapter.fetch(page)
             stage["byte_length"] = fetched.byte_length
+        detail_url = None
         with measure("database_persistence") as stage:
             stage["success"] = finish_page(claim, adapter, fetched)
     except FetchError as exc:
         # Adapter errors use fixed, sanitized diagnostics without third-party body, cookie or query data.
-        fail_page(claim, exc.error_code, str(exc)[:800], http=exc.http_status, retry_after=exc.retry_after_seconds)
+        fail_page(claim, exc.error_code, str(exc)[:800], http=exc.http_status, retry_after=exc.retry_after_seconds,
+                  host_restriction=getattr(exc, "host_restriction", False), detail_url=detail_url,
+                  detail_retry_at=detail_retry_at)
     except (psycopg.Error, SQLAlchemyError):
         fail_page(claim, 'DATABASE_ERROR', 'The page transaction failed. Its checkpoint and evidence were rolled back.')
     except Exception:

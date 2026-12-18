@@ -125,7 +125,7 @@ svg { flex: none; vertical-align: middle; }
 .wordmark small { display: block; margin-top: 1px; color: var(--nav-muted); font-size: 11px; }
 .local-label { font-size: 12px; gap: 6px; }
 .workspace-header .icon-button { background: transparent; border-color: var(--nav-border); color: var(--nav-primary); }
-.workspace-header .menu-button { display: none; }
+.workspace-header .menu-button, .compact-status { display: none; }
 .navigation {
   display: flex;
   justify-content: space-between;
@@ -365,7 +365,9 @@ th button, .table-title { display: inline-flex; align-items: center; gap: 4px; b
 @media (max-width: 530px) {
   .page-heading { align-items: flex-start; }
   .page-heading h1 { font-size: 26px; }
-  .topbar .badge { font-size: 10px; white-space: normal; max-width: 95px; }
+  .service-status { display: none; }
+  .compact-status { display: inline; }
+  .topbar .badge { font-size: 10px; }
   .wordmark { gap: 6px; }
   .wordmark strong { font-size: 16px; }
   .wordmark small { font-size: 10px; }

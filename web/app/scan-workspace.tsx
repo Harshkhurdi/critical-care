@@ -33,6 +33,7 @@ type ScanEvent = {
 
 type Scan = {
   id: string; mode: string; status: string; started_at: string; finished_at: string | null;
+  reconciles_scan_id?: string | null;
   pages_total: number; pages_completed: number; pages_remaining: number; sources: ScanSource[];
   events: ScanEvent[]; can_pause: boolean; can_resume: boolean; can_cancel: boolean; can_retry: boolean;
   retryable_pages?: number;
@@ -42,7 +43,27 @@ type ScanAction = "pause" | "resume" | "cancel" | "retry_failed" | "resume_sourc
 type ModeKey = "quick" | "deep" | "comprehensive" | "verify";
 type Mode = { key: ModeKey; available: boolean; detail: string };
 type ScanResponse = { scan: Scan | null; modes?: Mode[] };
-type HistoryEntry = Pick<Scan, "id" | "mode" | "status" | "started_at" | "finished_at" | "pages_total" | "pages_completed">;
+type PlanQuery = {
+  key: string; form: string; applicable_regions: string[]; institution: string | null;
+  parent_organization: string | null; buyer_scope: string | null; buyer_state: string | null;
+  consignee_scope: string | null; equipment_scope: string; publication_route: string;
+  search_limitations: string; exact_value: string;
+  windows: { from: string; through: string; checkpoint: string }[];
+};
+type PlannedSource = {
+  key: string; name: string; region: string | null; scope: string | null; starting_pages: number;
+  page_scopes: { key: string; title: string; url: string; buyers: string[] }[];
+  queries: PlanQuery[];
+  holds: { host: string; block_code: string | null; next_allowed: string | null; checkpoints: string[] }[];
+  revalidated_checkpoints: { checkpoint: string; host: string }[];
+  completed_checkpoints: { page_key: string; page_number: number; completed_at: string; scan_id: string }[];
+};
+type ScanPlan = {
+  mode: ModeKey; regions: string[]; plan_key: string; starting_pages: number; estimate_note: string;
+  sources: PlannedSource[]; excluded: { key: string; name: string; reason: string }[];
+  active_scan: { id: string; mode: string; status: string } | null;
+};
+type HistoryEntry = Pick<Scan, "id" | "mode" | "status" | "started_at" | "finished_at" | "pages_total" | "pages_completed" | "reconciles_scan_id">;
 type ScanReport = {
   scan: Scan;
   metrics: {
@@ -61,6 +82,18 @@ const defaultModes: Mode[] = [
   { key: "comprehensive", available: false, detail: "A supported comprehensive scan plan is unavailable." },
   { key: "verify", available: false, detail: "A supported verification plan is unavailable." },
 ];
+const scanRegions = [
+  ["punjab", "Punjab"],
+  ["chandigarh", "Chandigarh"],
+  ["himachal-pradesh", "Himachal Pradesh"],
+  ["jammu-and-kashmir", "Jammu and Kashmir"],
+  ["haryana", "Haryana"],
+  ["uttarakhand", "Uttarakhand"],
+] as const;
+
+function regionName(region: string) {
+  return scanRegions.find(([key]) => key === region)?.[1] ?? labelOf(region);
+}
 
 export function scanMode(mode: string) {
   if (mode === "quick") return "Quick Scan";
@@ -177,7 +210,11 @@ export function useScanWorkspace(live: boolean) {
 
   return {
     scan, modes, observedAt, loadError, actionError, busy, refresh,
-    start: (mode: ModeKey, region?: string) => submit("", { mode, ...(region ? { regions: [region] } : {}) }),
+    start: (mode: ModeKey, regions: string[] = [], planKey?: string) => submit("", {
+      mode,
+      ...(regions.length ? { regions } : {}),
+      ...(planKey ? { plan_key: planKey } : {}),
+    }),
     act: (action: ScanAction, sourceKey?: string) => scan
       ? submit(`/${encodeURIComponent(scan.id)}/actions`, { action, ...(sourceKey ? { source_key: sourceKey } : {}) })
       : Promise.resolve(false),
@@ -225,6 +262,7 @@ function ScanSummary({ scan, observedAt }: { scan: Scan; observedAt: string | nu
         <div><strong>{scanMode(scan.mode)}</strong><p>Started {dateTime(scan.started_at)}</p></div>
         <div><span>{scan.finished_at ? "Duration" : "Elapsed at last update"}</span><strong>{duration(scan.started_at, scan.finished_at ?? observedAt)}</strong></div>
       </div>
+      {scan.reconciles_scan_id ? <p>Reconciles scan <code>{scan.reconciles_scan_id}</code></p> : null}
       <div className="scan-progress">
         <div><strong>{count(scan.pages_completed)} / {count(scan.pages_total)} planned pages completed</strong><span>{count(scan.pages_remaining)} remaining</span></div>
         {scan.pages_total > 0 ? <progress aria-label="Planned listing pages completed" value={scan.pages_completed} max={scan.pages_total} /> : null}
@@ -360,6 +398,7 @@ function ScanReportDialog({ scanId, onClose }: { scanId: string; onClose: () => 
   const [report, setReport] = useState<ScanReport | null>(null);
   const [error, setError] = useState("");
   const [resuming, setResuming] = useState(false);
+  const [reconcilingSource, setReconcilingSource] = useState<string | null>(null);
   useEffect(() => {
     ref.current?.showModal();
     const controller = new AbortController();
@@ -372,15 +411,16 @@ function ScanReportDialog({ scanId, onClose }: { scanId: string; onClose: () => 
     return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
   }, [scanId]);
 
-  async function resumeSource(source: string) {
+  async function actOnSource(action: "resume_source" | "reconcile_source", source: string) {
     setResuming(true);
     setError("");
     try {
       await scanRequest<ScanResponse>(`/${encodeURIComponent(scanId)}/actions`, AbortSignal.timeout(10_000),
-        { action: "resume_source", source_key: source });
+        { action, source_key: source });
       onClose();
+      if (action === "reconcile_source") window.location.hash = "scan-monitor";
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The unfinished pages could not be queued.");
+      setError(failure instanceof Error ? failure.message : "The requested listing pages could not be queued.");
     } finally {
       setResuming(false);
     }
@@ -406,7 +446,12 @@ function ScanReportDialog({ scanId, onClose }: { scanId: string; onClose: () => 
               <div><strong>{source.name}</strong><p>{source.pages_total ? `${count(source.pages_completed)} / ${count(source.pages_total)} pages completed` : "Outside this scan plan"}{source.detail ? ` · ${source.detail}` : ""}</p></div>
               <ScanStatus status={source.status} />
               {source.can_resume && ["partial", "failed"].includes(report.scan.status) ? <button className="button" type="button"
-                disabled={resuming} onClick={() => void resumeSource(source.key)}>Resume unfinished pages<span className="visually-hidden"> for {source.name}</span></button> : null}
+                disabled={resuming} onClick={() => void actOnSource("resume_source", source.key)}>Resume unfinished pages<span className="visually-hidden"> for {source.name}</span></button> : null}
+              {source.can_reconcile && source.reconciliation_pages?.length && source.key !== reconcilingSource ? <button className="button" type="button"
+                disabled={resuming} onClick={() => setReconcilingSource(source.key)}>Reconcile Changed Results<span className="visually-hidden"> for {source.name}</span></button> : null}
+              {source.can_reconcile && source.reconciliation_pages?.length && source.key === reconcilingSource ? <ReconciliationPreview
+                source={source} parent={report.scan} busy={resuming} onClose={() => setReconcilingSource(null)}
+                onStart={() => void actOnSource("reconcile_source", source.key)} /> : null}
             </li>)}
           </ul>
         </details>
@@ -445,7 +490,8 @@ function ScanHistory({ latestScanId, latestStatus }: { latestScanId?: string; la
         {error ? <p className="scan-history-message" role="alert">{error}</p> : null}
         {entries?.length ? <ul className="checks scan-history-list">
           {entries.map((entry) => <li key={entry.id}>
-            <div><strong>{scanMode(entry.mode)}</strong><p>{dateTime(entry.started_at)} · {count(entry.pages_completed)} / {count(entry.pages_total)} pages completed</p></div>
+            <div><strong>{scanMode(entry.mode)}</strong><p>{dateTime(entry.started_at)} · {count(entry.pages_completed)} / {count(entry.pages_total)} pages completed</p>
+              {entry.reconciles_scan_id ? <p>Reconciles scan <code>{entry.reconciles_scan_id}</code></p> : null}</div>
             <ScanStatus status={entry.status} />
             <button className="button" type="button" onClick={() => setSelectedId(entry.id)}>View report<span className="visually-hidden"> from {dateTime(entry.started_at)}</span></button>
           </li>)}
@@ -494,6 +540,29 @@ function PageCheckpoints({ pages }: { pages: ScanPage[] }) {
       ) : null)}
     </details>
   );
+}
+
+function ReconciliationPreview({ source, parent, busy, onClose, onStart }: {
+  source: ScanSource; parent: Scan; busy: boolean; onClose: () => void; onStart: () => void;
+}) {
+  const restartsHites = source.key === "hites" && source.pages?.some((page) =>
+    page.status === "failed" && page.error_code === "RESULT_SET_CHANGED",
+  );
+  return <div className="scan-confirm">
+    <p>{restartsHites ? "Check the current official HITES listing and discover its follow-up pages." : "Start a bounded check of the listing pages below."}</p>
+    <p>Parent scan · {dateTime(parent.started_at)} · <code>{parent.id}</code></p>
+    <ul>
+      {source.reconciliation_pages?.map((page) => {
+        const href = safeSource(page.url);
+        const label = restartsHites ? labelOf(page.key) : `Page ${page.number}`;
+        return <li key={page.key}>{href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">{label}<ArrowUpRight size={13} aria-hidden /></a> : label}</li>;
+      })}
+    </ul>
+    <div className="scan-actions">
+      <button type="button" className="button" onClick={onClose}>Close preview</button>
+      <button type="button" className="button scan-primary" disabled={busy} onClick={onStart}>Start targeted reconciliation</button>
+    </div>
+  </div>;
 }
 
 function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSource; registry?: Source; workspace: Workspace }) {
@@ -572,7 +641,7 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
                 </li>)}
               </ul>
             </details> : null}
-            {status === "blocked_captcha" ? <p>Open the portal to handle human verification directly. Continuation in the same browser session is unavailable.</p> : null}
+            {status === "blocked_captcha" ? <p>Check CAPTCHA Tasks for assisted access on the affected route and the manual retrieval options.</p> : null}
           </> : null}
           <div className="scan-actions">
             {source?.can_resume ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("resume_source", source.key)}>Resume Remaining Pages</button> : null}
@@ -587,24 +656,13 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
             {status === "blocked_captcha" ? <TextLink to="assistance">Review CAPTCHA Tasks</TextLink> : null}
             <small role="status">{copyStatus}</small>
           </div>
-          {previewOpen && source?.can_reconcile && source.reconciliation_pages?.length ? <div className="scan-confirm">
-            <p>Start a bounded check of the listing pages below. The original scan and its checkpoints stay in history.</p>
-            <ul>
-              {source.reconciliation_pages.map((page) => {
-                const href = safeSource(page.url);
-                return <li key={page.key}>{href ? <a className="text-link" href={href} target="_blank" rel="noreferrer">Page {page.number}<ArrowUpRight size={13} aria-hidden /></a> : `Page ${page.number}`}</li>;
-              })}
-            </ul>
-            <div className="scan-actions">
-              <button type="button" className="button" onClick={() => setReconcileScanId(null)}>Close preview</button>
-              <button type="button" className="button scan-primary" disabled={!canAct} onClick={async () => {
-                if (await workspace.act("reconcile_source", source.key)) {
-                  setReconcileScanId(null);
-                  window.location.hash = "scan-monitor";
-                }
-              }}>Start targeted reconciliation</button>
-            </div>
-          </div> : null}
+          {previewOpen && workspace.scan && source?.can_reconcile && source.reconciliation_pages?.length ? <ReconciliationPreview
+            source={source} parent={workspace.scan} busy={!canAct} onClose={() => setReconcileScanId(null)} onStart={async () => {
+              if (await workspace.act("reconcile_source", source.key)) {
+                setReconcileScanId(null);
+                window.location.hash = "scan-monitor";
+              }
+            }} /> : null}
         </div>
       </details>
     </li>
@@ -649,16 +707,117 @@ export function SourceRecovery({ workspace, sources, observedSources }: {
   );
 }
 
+function QueryScope({ query }: { query: PlanQuery }) {
+  const title = query.buyer_scope ?? query.consignee_scope ?? query.exact_value;
+  return <details className="scan-checkpoints">
+    <summary>{title}</summary>
+    <div className="scan-body">
+      <dl className="scan-facts">
+        {query.institution ? <div><dt>Institution</dt><dd>{query.institution}</dd></div> : null}
+        {query.parent_organization ? <div><dt>Ministry</dt><dd>{query.parent_organization}</dd></div> : null}
+        {query.buyer_state ? <div><dt>Exact buyer state</dt><dd>{query.buyer_state}</dd></div> : null}
+        {query.consignee_scope ? <div><dt>Exact consignee state and city</dt><dd>{query.consignee_scope}</dd></div> : null}
+        <div><dt>Applicable regions</dt><dd>{query.applicable_regions.length ? query.applicable_regions.map(regionName).join(", ") : "Nationwide"}</dd></div>
+        <div><dt>Equipment scope</dt><dd>{query.equipment_scope}</dd></div>
+        <div><dt>Official publication</dt><dd>{query.publication_route}</dd></div>
+      </dl>
+      <p>{query.search_limitations}</p>
+      {query.windows.length ? <ul aria-label="GeM closing windows">
+        {query.windows.map((window) => <li key={window.checkpoint}>{window.from} through {window.through} IST</li>)}
+      </ul> : null}
+    </div>
+  </details>;
+}
+
+function PlannedSourceScope({ source }: { source: PlannedSource }) {
+  const held = source.holds.reduce((total, hold) => total + hold.checkpoints.length, 0);
+  return <details className="scan-checkpoints">
+    <summary>{source.name} · {count(source.starting_pages)} starting checkpoints
+      {held ? ` · ${count(held)} held` : ""}
+      {source.completed_checkpoints.length ? ` · ${count(source.completed_checkpoints.length)} previously completed` : ""}
+    </summary>
+    <div className="scan-source-content">
+      {source.scope ? <p>{source.scope}</p> : null}
+      {source.holds.map((hold) => <div key={`${hold.host}:${hold.block_code ?? "cooldown"}`}>
+        <p><strong>{hold.host}</strong> · {hold.block_code ? labelOf(hold.block_code) : "Cooldown"}
+          {hold.next_allowed ? ` · Next eligible ${dateTime(hold.next_allowed)}` : ""}</p>
+        <ul>{hold.checkpoints.map((checkpoint) => <li key={checkpoint}>{checkpoint}</li>)}</ul>
+      </div>)}
+      {source.revalidated_checkpoints.length ? <details className="scan-checkpoints">
+        <summary>Revalidated routes ({count(source.revalidated_checkpoints.length)})</summary>
+        <ul>{source.revalidated_checkpoints.map((item) => <li key={item.checkpoint}>{item.checkpoint} · {item.host}</li>)}</ul>
+      </details> : null}
+      {source.queries.length ? source.queries.map((query) => <QueryScope key={query.key} query={query} />) :
+        <ul>{source.page_scopes.map((page) => <li key={page.key}>{page.title}
+          {page.buyers.length ? <ul>{page.buyers.map((buyer) => <li key={buyer}>{buyer}</li>)}</ul> : null}
+        </li>)}</ul>}
+      {source.completed_checkpoints.length ? <details className="scan-checkpoints">
+        <summary>Matching saved checkpoints</summary>
+        <ul>{source.completed_checkpoints.map((item) => <li key={item.page_key}>{item.page_key} · {dateTime(item.completed_at)}</li>)}</ul>
+      </details> : null}
+    </div>
+  </details>;
+}
+
+function ScanPlanPreview({ plan, disabled, confirm }: { plan: ScanPlan; disabled: boolean; confirm: () => void }) {
+  return <Panel title="Scan plan preview" subtitle={scanMode(plan.mode)}>
+    <div className="scan-body">
+      <dl className="scan-facts">
+        <div><dt>Selected regions</dt><dd>{plan.regions.length ? plan.regions.map(regionName).join(", ") : "All configured sources"}</dd></div>
+        <div><dt>Included sources</dt><dd>{count(plan.sources.length)}</dd></div>
+        <div><dt>Starting checkpoints</dt><dd>{count(plan.starting_pages)}</dd></div>
+      </dl>
+      <p>{plan.estimate_note}</p>
+      {plan.active_scan ? <p>A {scanMode(plan.active_scan.mode)} is {labelOf(plan.active_scan.status).toLowerCase()}. Use the controls below to continue it.</p> : null}
+      {plan.sources.map((source) => <PlannedSourceScope key={source.key} source={source} />)}
+      {plan.excluded.length ? <details className="scan-checkpoints">
+        <summary>Excluded routes ({count(plan.excluded.length)})</summary>
+        <ul>{plan.excluded.map((route) => <li key={route.key}><strong>{route.name}</strong> · {route.reason}</li>)}</ul>
+      </details> : null}
+      {plan.sources.some((source) => source.completed_checkpoints.length) ?
+        <p>Starting a new scan checks these pages again. To continue a saved run, use its recovery controls in Scan History.</p> : null}
+      <button type="button" className="button scan-primary"
+        disabled={disabled || Boolean(plan.active_scan) || !plan.starting_pages} onClick={confirm}>
+        <Play size={15} aria-hidden />Start {scanMode(plan.mode)}
+      </button>
+    </div>
+  </Panel>;
+}
+
 export function ScanMonitor({ workspace, sources }: { workspace: Workspace; sources: Source[] }) {
   const { scan } = workspace;
   const disabled = workspace.busy || Boolean(workspace.loadError);
   const inProgress = Boolean(scan && activeScanStatuses.includes(scan.status));
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [region, setRegion] = useState("");
+  const [regions, setRegions] = useState<string[]>([]);
+  const [plan, setPlan] = useState<ScanPlan | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
 
-  function start(mode: ModeKey) {
+  function selectRegion(key: string) {
+    setRegions((selected) => selected.includes(key) ? selected.filter((value) => value !== key) : [...selected, key]);
+    setPlan(null);
+    setPlanError(null);
+  }
+
+  async function reviewPlan() {
+    setReviewing(true);
+    setPlan(null);
+    setPlanError(null);
+    const search = new URLSearchParams({ mode: "comprehensive" });
+    for (const region of regions) search.append("regions", region);
+    try {
+      setPlan(await scanRequest<ScanPlan>(`/plan?${search}`, AbortSignal.timeout(10_000)));
+    } catch (error) {
+      setPlanError(error instanceof Error ? error.message : "The scan plan could not be read.");
+    } finally {
+      setReviewing(false);
+    }
+  }
+
+  async function start(mode: ModeKey, preview?: ScanPlan) {
     setConfirmCancel(false);
-    void workspace.start(mode, mode === "comprehensive" ? region : undefined);
+    if (await workspace.start(mode, preview?.regions, preview?.plan_key)) setPlan(null);
   }
 
   return (
@@ -670,26 +829,31 @@ export function ScanMonitor({ workspace, sources }: { workspace: Workspace; sour
             {workspace.modes.map((mode) => (
               <li key={mode.key}>
                 <button type="button" className={mode.key === "quick" ? "button scan-primary" : "button"}
-                  disabled={disabled || scan === undefined || inProgress || !mode.available}
-                  aria-describedby={`scan-mode-${mode.key}`} onClick={() => start(mode.key)}>
+                  disabled={disabled || reviewing || scan === undefined || inProgress || !mode.available}
+                  aria-describedby={`scan-mode-${mode.key}`}
+                  onClick={() => mode.key === "comprehensive" ? void reviewPlan() : void start(mode.key)}>
                   {mode.key === "quick" ? <Play size={15} aria-hidden /> : null}
-                  {mode.key === "verify" ? scanMode(mode.key) : `Start ${scanMode(mode.key)}`}
+                  {mode.key === "verify" ? scanMode(mode.key) : `${mode.key === "comprehensive" ? "Review" : "Start"} ${scanMode(mode.key)}`}
                 </button>
                 <p id={`scan-mode-${mode.key}`}>{mode.detail}</p>
-                {mode.key === "comprehensive" ? <label>Comprehensive scan region
-                  <select value={region} onChange={(event) => setRegion(event.target.value)} disabled={disabled || inProgress}>
-                    <option value="">All configured sources</option><option value="himachal-pradesh">Himachal Pradesh</option>
-                    <option value="haryana">Haryana</option><option value="uttarakhand">Uttarakhand</option>
-                    <option value="punjab">Punjab</option><option value="chandigarh">Chandigarh</option>
-                    <option value="jammu-and-kashmir">Jammu and Kashmir</option>
-                  </select>
-                </label> : null}
+                {mode.key === "comprehensive" ? <fieldset disabled={disabled || inProgress || reviewing}>
+                  <legend>Comprehensive scan regions</legend>
+                  {scanRegions.map(([key, name]) => <div key={key}><label>
+                    <input type="checkbox" checked={regions.includes(key)} onChange={() => selectRegion(key)} /> {name}
+                  </label></div>)}
+                  {regions.length === 0 ? <p>All configured sources selected.</p> : null}
+                </fieldset> : null}
               </li>
             ))}
           </ul>
+          {reviewing ? <p role="status">Reading the scan plan…</p> : null}
+          {planError ? <p role="alert">{planError}</p> : null}
           {inProgress ? <p>Finish or cancel the current scan before starting another.</p> : null}
         </div>
       </Panel>
+
+      {plan ? <ScanPlanPreview plan={plan} disabled={disabled || inProgress}
+        confirm={() => void start("comprehensive", plan)} /> : null}
 
       <Panel title="Latest scan" action={scan ? <ScanStatus status={scan.status} /> : null}>
         {scan ? <>

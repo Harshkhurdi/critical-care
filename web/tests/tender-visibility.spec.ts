@@ -36,7 +36,8 @@ test("matches status tabs with the live overview response", async ({ page }) => 
     outside_target: "Outside Target Regions", non_qualifying: "Non-qualifying Equipment",
     reverse_auction: "Reverse Auction", human_review: "Human Review", buyer_clarification: "Buyer Clarification",
     external_blocked: "External Block", historical_unverified: "Historical Status Unconfirmed",
-    cancelled: "Cancelled / Withdrawn", excluded: "Excluded",
+    submission_closed: "Submission Closed", under_evaluation: "Under Evaluation", awarded: "Awarded",
+    retendered: "Retendered", cancelled: "Cancelled / Withdrawn", excluded: "Excluded",
   };
   const number = new Intl.NumberFormat("en-IN");
   for (const [bucket, label] of Object.entries(labels)) {
@@ -161,4 +162,84 @@ test("imports downloaded evidence without an official URL", async ({ page }) => 
   await page.getByLabel("Document", { exact: true }).setInputFiles({ name: "notice.csv", mimeType: "text/csv", buffer: Buffer.from(document) });
   await page.getByRole("button", { name: "Import Document" }).click();
   await expect(page.getByText("Document imported and a review candidate was created.")).toBeVisible();
+});
+
+test("keeps equipment and region linked in filters, saved views, details and both exports", async ({ page }) => {
+  await mockStatus(page);
+  const mixed = {
+    ...candidate, title: "Mixed procurement", category: "Ventilators, Defibrillators", region: "Punjab, Haryana",
+    candidate_category_keys: [], confirmed_category_keys: ["ventilators", "defibrillators"], region_keys: ["punjab", "haryana"],
+    verified_equipment_regions: { ventilators: ["haryana"], defibrillators: ["punjab"] },
+    regional_quantities: [{ category_key: "defibrillators", item: "Defibrillator", unit: "units", by_region: { punjab: 3 } }],
+    target_region_confirmed: true, equipment_verification: "confirmed", geography_verification: "verified",
+    deadline: "2026-12-12T10:00:00Z", deadline_date: "2026-12-12", deadline_verification: "exact",
+    official_status: "open", official_status_observed_at: "2026-12-11T10:00:00Z",
+    evaluated_at: "2026-12-12T11:00:00Z", effective_procurement_status: "expired", status: "closed",
+    buckets: ["discovered", "expired"], snapshot_token: "a".repeat(64), verification_reasons: [],
+  };
+  await page.route("**/backend/overview", (route) => route.fulfill({ json: {
+    ...overview, tenders: [mixed], buckets: { ...overview.buckets, expired: 1 },
+    categories: [{ key: "ventilators", label: "Ventilators" }, { key: "defibrillators", label: "Defibrillators" }],
+    regions: [{ key: "punjab", label: "Punjab" }, { key: "haryana", label: "Haryana" }],
+  } }));
+  await page.route("**/backend/tenders/*/evidence", (route) => route.fulfill({ json: { items: [], regions: [], observations: [] } }));
+  await page.route("**/backend/verification/jobs?*", (route) => route.fulfill({ json: { jobs: [], counts: {} } }));
+  await page.route("**/backend/tenders/export", (route) => route.fulfill({
+    status: 409, json: { detail: "A status changed. Refresh and export again." },
+  }));
+  await page.goto("/#tenders");
+  const title = page.getByRole("button", { name: mixed.title });
+  await expect(title).toBeVisible();
+  await page.getByText("Filters", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Region", exact: true }).selectOption("Punjab");
+  const ventilators = page.getByRole("checkbox", { name: "Ventilators" });
+  await ventilators.check();
+  await expect(title).toHaveCount(0);
+  await ventilators.uncheck();
+  await page.getByRole("checkbox", { name: "Defibrillators" }).check();
+  const status = page.getByRole("combobox", { name: "Procurement status" });
+  await status.selectOption("expired");
+  await expect(title).toBeVisible();
+  await expect(page.getByText(/Defibrillators → Punjab \(3 units\)/)).toBeVisible();
+  await page.getByText("Saved views", { exact: true }).click();
+  await page.getByLabel("New view name").fill("Expired Punjab defibrillators");
+  await page.getByRole("button", { name: "Save current view" }).click();
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await page.getByLabel("Saved view", { exact: true }).selectOption("Expired Punjab defibrillators");
+  await expect(status).toHaveValue("expired");
+  await expect(page.getByRole("combobox", { name: "Region", exact: true })).toHaveValue("Punjab");
+  await title.click();
+  const details = page.getByRole("dialog");
+  await expect(details.locator("dd").filter({ hasText: /^Expired$/ })).toBeVisible();
+  await expect(details.locator("dd").filter({ hasText: /^Open$/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  for (const [label, format] of [["Export CSV", "csv"], ["Export Excel", "xlsx"]]) {
+    const download = page.waitForRequest("**/backend/tenders/export");
+    await page.getByRole("button", { name: label }).click();
+    expect((await download).postDataJSON()).toEqual({
+      format, ids: [mixed.key], evaluated_at: mixed.evaluated_at, snapshot_tokens: { [mixed.key]: mixed.snapshot_token },
+    });
+    await expect(page.getByRole("alert").filter({ hasText: "Refresh and export again." })).toBeVisible();
+  }
+});
+
+test("distinguishes stored data, limited access, missing workers and API disconnection", async ({ page }) => {
+  await mockStatus(page);
+  await page.route("**/backend/overview", (route) => route.fulfill({ json: overview }));
+  let stage = "no_worker";
+  await page.route("**/backend/health", (route) => stage === "offline" ? route.abort() : route.fulfill({ json: {
+    status: stage === "no_worker" ? "degraded" : "ready", checks: [], data_available: true,
+    worker_readiness: stage === "no_worker" ? "unavailable" : "ready",
+    scanning_readiness: stage === "no_worker" ? "unavailable" : "partial",
+    source_access: { registered: 8, implemented: 4, held_hosts: 2, early_availability_known: true },
+  } }));
+  await page.goto("/#tenders");
+  await expect(page.getByText("Stored tenders are available. Scanning is unavailable.")).toBeVisible();
+  await expect(page.getByRole("button", { name: candidate.title })).toBeVisible();
+  stage = "limited";
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("Scanning is limited for some sources")).toBeVisible();
+  stage = "offline";
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("Local backend is unreachable")).toBeVisible();
 });

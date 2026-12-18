@@ -31,12 +31,18 @@ const config: NextConfig = {
       { source: "/backend/storage/:path*", destination: `${apiUrl}/storage/:path*` },
       { source: "/backend/scans", destination: `${apiUrl}/scans` },
       { source: "/backend/scans/latest", destination: `${apiUrl}/scans/latest` },
+      { source: "/backend/scans/plan", destination: `${apiUrl}/scans/plan` },
       { source: "/backend/scans/schedule", destination: `${apiUrl}/scans/schedule` },
       { source: "/backend/scans/history", destination: `${apiUrl}/scans/history` },
       { source: "/backend/scans/:id/report", destination: `${apiUrl}/scans/:id/report` },
       { source: "/backend/scans/:id/actions", destination: `${apiUrl}/scans/:id/actions` },
       { source: "/backend/assistance", destination: `${apiUrl}/assistance` },
       { source: "/backend/assistance/:id/actions", destination: `${apiUrl}/assistance/:id/actions` },
+      { source: "/backend/portal-holds", destination: `${apiUrl}/portal-holds` },
+      { source: "/backend/portal-holds/:host/revalidate", destination: `${apiUrl}/portal-holds/:host/revalidate` },
+      { source: "/backend/portal-holds/:host/test-and-clear", destination: `${apiUrl}/portal-holds/:host/test-and-clear` },
+      { source: "/backend/portal-holds/:host/assisted-session", destination: `${apiUrl}/portal-holds/:host/assisted-session` },
+      { source: "/backend/portal-holds/:host/assisted-session/:id", destination: `${apiUrl}/portal-holds/:host/assisted-session/:id` },
     ];
   },
 };

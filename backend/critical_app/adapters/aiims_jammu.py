@@ -22,6 +22,7 @@ from .tables import PublicTable
 from .types import FetchError, FetchedPage, PageSpec, PersistedPage
 
 SOURCE = "aiims-jammu"
+DIRECT_JAMMU_AUTOMATION_ENABLED = False
 HOST = "www.aiimsjammu.edu.in"
 ORIGIN = f"https://{HOST}"
 IST = ZoneInfo("Asia/Kolkata")
@@ -209,12 +210,11 @@ def legacy_payload(notice):
     return {"date": notice["date"], "title": notice["listing_title"]}
 
 
-# Legacy capture-only rows become eligible when a reviewed register independently
-# associates the same tender with a supported procurement publication.
+# Retain historical captures. An independent official publication can still
+# contribute evidence to the same canonical tender identity.
 JAMMU_RECORD_ENABLED = """(t.source_key<>'aiims-jammu' OR EXISTS (
     SELECT FROM source_observations jammu
-    WHERE jammu.tender_id=t.id AND jammu.source_key='aiims-jammu'
-      AND jammu.payload ? 'listing_title'
+    WHERE jammu.tender_id=t.id AND jammu.source_key IN ('gem','gem-global','cppp','cppp-epublish')
 ))"""
 
 

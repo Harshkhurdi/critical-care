@@ -2,6 +2,7 @@ import json
 from dataclasses import asdict
 from hashlib import sha256
 
+import pytest
 from sqlalchemy import text
 
 from critical_app import auto_verify
@@ -76,6 +77,57 @@ def test_protected_original_replay_never_performs_public_requests(test_schema, c
     row = next(row for row in result['candidates'] if row['key'] == str(tender))
     assert row['buyer_verified'] and row['consignee_verified'] and row['exact_future_deadline']
     assert row['regions'] == ['chandigarh'] and not row['verified_active']
+    assert client.post('/verification/jobs', json={'action': 'reprocess_saved'}).json()['queued'] == 0
+
+
+def test_new_review_can_replay_an_already_parsed_original_once(test_schema, client, monkeypatch, tmp_path):
+    from dataclasses import replace
+    from critical_app import reviewed_originals
+
+    migrate()
+    monkeypatch.setenv('CRITICALCARE_RUNTIME_DIR', str(tmp_path))
+    tender = seed('gem', GEM)
+    body = pdf(["Bid Number: " + REF])
+    digest = sha256(body).hexdigest()
+    path = document_path(digest)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(body)
+    example = next(record for record in reviewed_originals.REVIEWED_ORIGINALS.values() if record.source == 'gem')
+    record = replace(example, digest=digest, listing_id=REF, reference=REF, url=GEM)
+    monkeypatch.setitem(reviewed_originals.REVIEWED_ORIGINALS, digest, record)
+    parameters = {"id": tender, "digest": digest, "bytes": len(body), "url": GEM,
+                  "version": auto_verify.PARSER_VERSION}
+    monkeypatch.setitem(auto_verify.REVIEWED_REPLAY_PARAMS, "reviewed_records", json.dumps([{
+        "digest": digest, "url": GEM, "source": "gem", "listing": REF, "reference": REF, "note": record.scope_note,
+    }]))
+    with database_engine().begin() as conn:
+        conn.execute(text("""
+            INSERT INTO document_files(digest,kind,bytes,findings)
+            VALUES (:digest,'pdf',:bytes,jsonb_build_object('parser_version',CAST(:version AS text),'notes','[]'::jsonb))
+        """), parameters)
+        conn.execute(text("""
+            INSERT INTO tender_documents(tender_id,digest,filename,source_url,provenance)
+            VALUES (:id,:digest,'saved.pdf',:url,'official_retrieval')
+        """), parameters)
+        conn.execute(text("""
+            WITH previous AS (
+                INSERT INTO verification_jobs(tender_id,action,state) VALUES (:id,'reprocess_saved','partial') RETURNING id
+            )
+            INSERT INTO verification_steps(job_id,kind,url,state,digest,detail)
+            SELECT id,'document',:url,'partial',:digest,'Saved document replay ' || :version || '. Old extraction.'
+            FROM previous
+        """), parameters)
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail('The reviewed original should reuse protected bytes and saved extraction.')
+
+    monkeypatch.setattr(auto_verify, 'retrieve_document', unexpected_work)
+    monkeypatch.setattr(auto_verify, 'extract_document', unexpected_work)
+    response = client.post('/verification/jobs', json={'action': 'reprocess_saved', 'tender_id': str(tender)})
+    assert response.json() == {'eligible': 1, 'queued': 1}
+    run_to_finish(tender)
+    with database_engine().connect() as conn:
+        assert conn.scalar(text("SELECT excerpt FROM verification_evidence WHERE field='purchase_scope_review'")) == record.scope_note
     assert client.post('/verification/jobs', json={'action': 'reprocess_saved'}).json()['queued'] == 0
 
 

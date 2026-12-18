@@ -1,15 +1,18 @@
 from collections import Counter
 from datetime import date, datetime, timedelta
+from hashlib import sha256
+import json
 import re
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 from sqlalchemy import Connection, text
 
 from critical_app.adapters.aiims_jammu import JAMMU_RECORD_ENABLED
 from critical_app.auto_verify_sources import AUTOMATIC_SOURCES
 from critical_app.gte_deadlines import gte_deadline_conflicts
+from critical_app.regional_quantities import regional_quantities_by_tender
 from critical_app.verification_recovery import NON_QUALIFYING_BOQ_SQL
 
 
@@ -28,6 +31,7 @@ class Bucket(BaseModel):
     active: int
     candidates: int = 0
     confirmed: int = 0
+    target_region_confirmed: int = 0
 
 
 class Source(BaseModel):
@@ -65,6 +69,13 @@ class Tender(BaseModel):
     region: str | None
     category: str | None
     status: str
+    review_state: str
+    evaluated_at: datetime
+    official_status: str
+    official_status_observed_at: datetime | None
+    effective_procurement_status: str
+    status_freshness: str
+    legal_holds: list[str]
     primary_disposition: str
     dimensions: TenderDimensions
     secondary_badges: list[str]
@@ -89,13 +100,22 @@ class Tender(BaseModel):
     candidate_category_keys: list[str]
     confirmed_category_keys: list[str]
     region_keys: list[str]
+    recorded_region: str | None
     verified_equipment_regions: dict[str, list[str]]
+    regional_quantities: list[dict]
     closing_3: bool
     closing_24h: bool = False
     closing_7: bool
     closing_14: bool
     material_review: bool = False
     review_under: UUID | None = None
+
+    @computed_field
+    @property
+    def snapshot_token(self) -> str:
+        # Protect filtered exports from silently changing after the register was rendered.
+        fields = self.model_dump(mode="json", exclude={"snapshot_token"})
+        return sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 class Coverage(BaseModel):
@@ -111,6 +131,7 @@ class Coverage(BaseModel):
 
 
 class Overview(BaseModel):
+    evaluated_at: datetime
     counts: Counts
     categories: list[Bucket]
     regions: list[Bucket]
@@ -119,6 +140,7 @@ class Overview(BaseModel):
     coverage: Coverage
     buckets: dict[str, int]
     disposition_counts: dict[str, int]
+    procurement_status_counts: dict[str, int]
     confirmed_relevant: int
     confirmed_equipment: int
     target_region_confirmed: int
@@ -131,6 +153,10 @@ PRIMARY_DISPOSITIONS = (
     "published_upcoming",
     "likely_active",
     "cancelled",
+    "submission_closed",
+    "under_evaluation",
+    "awarded",
+    "retendered",
     "expired",
     "reverse_auction",
     "outside_target",
@@ -204,14 +230,25 @@ def reported_deadline(observations, now, last_gem_sighting):
     return first, recent_future
 
 
-def describe_tender(row, now):
+def describe_tender(row, evaluated_at):
+    if evaluated_at.utcoffset() is None:
+        raise ValueError("Tender evaluation requires a timezone-aware timestamp")
+    now = evaluated_at
     data = dict(row)
     today = now.astimezone(IST).date()
     listed, ongoing_listing = reported_deadline(
         data.pop("listing_evidence"), now, data.pop("last_gem_sighting"),
     )
-    excluded = data.pop("review_state") == "excluded"
-    procurement = data.pop("procurement_status")
+    excluded = data["review_state"] == "excluded"
+    official_status = data.pop("procurement_status")
+    checked = data["checked"]
+    fresh = bool(checked and now - timedelta(days=7) <= checked <= now)
+    # Only accept a terminal notice already adjudicated by the verification pipeline.
+    # A later official recheck supersedes an older notice.
+    terminal = data.pop("terminal_status", None)
+    procurement = official_status
+    if terminal and official_status not in {"cancelled", "withdrawn"}:
+        procurement = terminal
     source_key = data.pop("source_key", None)
     source_status = data.pop("source_status", None)
     auction_stage = data.pop("auction_stage", None)
@@ -222,6 +259,7 @@ def describe_tender(row, now):
     has_published_material_amendment = bool(data.pop("has_published_material_amendment", False))
     has_official_document = bool(data.pop("has_official_document", False))
     has_active_job = bool(data.pop("has_active_job", False))
+    unresolved_legal_stage = bool(data.pop("unresolved_legal_stage", False))
     latest_job_state = data.pop("latest_job_state", None)
     latest_job_code = data.pop("latest_job_code", None)
     host_blocked = bool(data.pop("host_blocked", False))
@@ -236,11 +274,28 @@ def describe_tender(row, now):
     upcoming = opens_at is not None and opens_at > now
     confirmed = bool(data["confirmed_category_keys"]) and not excluded
     outside = data.pop("outside_target")
-    geography = "verified" if data["region_keys"] else "outside_target" if outside else "unverified"
-    target_region_confirmed = confirmed and geography == "verified"
+    region_labels = data.pop("region_labels", {})
+    data["recorded_region"] = data["region"]
+    links = {
+        key: sorted(set(regions).intersection(data["region_keys"]))
+        for key, regions in data["verified_equipment_regions"].items()
+        if confirmed and key in data["confirmed_category_keys"]
+    }
+    data["verified_equipment_regions"] = {key: regions for key, regions in links.items() if regions}
+    linked_regions = {region for regions in links.values() for region in regions}
+    data["region_keys"] = [key for key in data["region_keys"] if key in linked_regions]
+    data["region"] = ", ".join(region_labels.get(key, key) for key in data["region_keys"]) or None
+    target_region_confirmed = bool(linked_regions)
+    geography = "verified" if target_region_confirmed else "outside_target" if outside else "unverified"
+    data.setdefault("regional_quantities", [])
     unresolved_amendment = data.pop("unresolved_amendment")
     gte_conflict = gte_deadline_conflicts(data.get("gte_reported_closing"), data["deadline"], data["deadline_date"])
-    data["material_review"] = (unresolved_amendment or gte_conflict) and not excluded
+    window_close = data.get("submission_closes_at")
+    window_conflict = bool(window_close and (
+        (data["deadline"] and data["deadline"] != window_close)
+        or (data["deadline_date"] and data["deadline_date"] != window_close.astimezone(IST).date())
+    ))
+    data["material_review"] = (unresolved_amendment or gte_conflict or window_conflict) and not excluded
     listing_change_pending = data.pop("listing_change_pending")
     non_qualifying_boq = (
         bool(data.pop("non_qualifying_boq", False))
@@ -250,62 +305,42 @@ def describe_tender(row, now):
     )
     stored_conflict = data.pop("date_conflict")
     checked_exact = data.pop("deadline_verified")
-    if gte_conflict:
+    if gte_conflict or stored_conflict or window_conflict:
         data["original_closing_under_review"] = data["deadline"] or data["deadline_date"]
         data["deadline"] = data["deadline_date"] = listed = None
-        if data["status"] == "closed" and procurement == "open":
-            data["status"] = "unverified"
         deadline = "conflicting"
-    elif stored_conflict:
-        deadline = "conflicting"
-    elif checked_exact:
+    elif checked_exact and data["deadline"]:
         deadline = "exact"
-    elif upcoming and data.get("submission_closes_at"):
+        data["deadline_date"] = data["deadline"].astimezone(IST).date()
+    elif window_close:
         deadline = "published_window"
     elif data["deadline_date"]:
         deadline = "date_only"
     else:
         deadline = "unknown"
-    expired = procurement == "closed" or (not upcoming and
-        procurement == "open" and not listing_change_pending and (
-            (deadline == "exact" and data["deadline"] <= now) or
-            (deadline == "date_only" and data["deadline_date"] < today)
-        )
+    if deadline != "exact":
+        data["deadline"] = None
+    elapsed = (
+        (deadline == "exact" and data["deadline"] <= now)
+        or (deadline == "date_only" and data["deadline_date"] < today)
+        or (deadline == "published_window" and data["submission_closes_at"] <= now)
     )
-    if procurement in {"cancelled", "withdrawn"}:
-        data["procurement_stage"] = procurement.capitalize()
-    elif auction:
-        data["procurement_stage"] = (
-            f"Reverse auction · {auction_stage}" if auction_stage else
-            "Reverse auction schedule published" if auction_schedule else "Reverse auction announced"
-        )
-    elif upcoming:
-        data["procurement_stage"] = "Submission window published"
-    elif global_listing and not active:
-        data["procurement_stage"] = "GTE ongoing listing · independent legal review pending"
-    elif expired:
-        data["procurement_stage"] = "Submission closed"
-    elif procurement == "open":
-        data["procurement_stage"] = "Submission open"
-
-    not_past_deadline = (
-        (deadline == "exact" and data["deadline"] is not None and data["deadline"] > now)
-        or (data["deadline_date"] is not None and data["deadline_date"] >= today)
-        or data["deadline_date"] is None
+    # Keep date-only notices available throughout the stated day in India.
+    expired = procurement == "open" and elapsed and not (
+        upcoming or listing_change_pending or unresolved_amendment or auction
     )
     past_deadline_unverified = (
         procurement == "unknown"
         and not expired
         and not upcoming
-        and data["deadline_date"] is not None
-        and data["deadline_date"] < today
+        and elapsed
         and not ongoing_listing
         and not listing_change_pending
     )
     buyer_clarification = (
         has_buyer_clarification_evidence
-        or latest_job_code == "BUYER_CLARIFICATION"
-        or (has_superseding_buyer_terms and unresolved_amendment and not_past_deadline)
+        or latest_job_code in {"BUYER_CLARIFICATION", "BUYER_CLARIFICATION_REQUIRED"}
+        or (has_superseding_buyer_terms and unresolved_amendment and not elapsed)
     )
     source_disabled = not data.pop("automatic_record", source_key != "aiims-jammu")
     portal_blocked = (
@@ -320,20 +355,28 @@ def describe_tender(row, now):
             )
         )
     )
-    strict_human_review = (
-        deadline == "conflicting"
-        or (
-            unresolved_amendment
-            and (
-                procurement != "open"
-                or has_published_material_amendment
-                or latest_job_code in HUMAN_REVIEW_CODES
-            )
-        )
-        or (not has_active_job and latest_job_code in HUMAN_REVIEW_CODES)
+    holds = []
+    if buyer_clarification:
+        holds.append("buyer_clarification")
+    if deadline == "conflicting":
+        holds.append("deadline_conflict")
+    if unresolved_amendment:
+        holds.append("material_amendment_review" if has_published_material_amendment else "amendment_review")
+    if listing_change_pending:
+        holds.append("listing_change_pending")
+    if unresolved_legal_stage and not unresolved_amendment:
+        holds.append("legal_evidence_review")
+    strict_human_review = bool(holds) or (not has_active_job and latest_job_code in HUMAN_REVIEW_CODES)
+    eligible = (
+        procurement == "open" and fresh and target_region_confirmed and deadline == "exact"
+        and not auction and not elapsed and not holds and data["review_state"] == "confirmed"
     )
+    active = active and eligible and not upcoming and (not opens_at or checked >= opens_at)
+    verified_upcoming = verified_upcoming and eligible and upcoming
     likely_active = (
         not auction
+        and not elapsed
+        and not (confirmed and data["recorded_region"] and not target_region_confirmed)
         and not outside
         and not non_qualifying_boq
         and not buyer_clarification
@@ -342,9 +385,50 @@ def describe_tender(row, now):
         and deadline != "conflicting"
         and (
             ongoing_listing
-            or (procurement == "open" and data["deadline_date"] and data["deadline_date"] >= today)
+            or (procurement == "open" and fresh and data["deadline_date"] and data["deadline_date"] >= today)
         )
     )
+
+    terminal_status = {
+        "cancelled": "cancelled", "withdrawn": "withdrawn", "closed": "submission_closed",
+        "under_evaluation": "under_evaluation", "awarded": "awarded", "retendered": "retendered",
+    }.get(procurement)
+    if terminal_status:
+        effective = terminal_status
+    elif auction:
+        effective = "reverse_auction"
+    elif expired:
+        effective = "expired"
+    elif active:
+        effective = "verified_active"
+    elif upcoming and not holds:
+        effective = "verified_upcoming" if verified_upcoming else "published_upcoming"
+    elif likely_active and not excluded:
+        effective = "likely_active"
+    elif past_deadline_unverified or (procurement == "unknown" and deadline == "unknown" and not holds):
+        effective = "unknown"
+    else:
+        effective = "awaiting_verification"
+    data["procurement_stage"] = effective.replace("_", " ").capitalize()
+    if effective == "reverse_auction":
+        data["procurement_stage"] = (
+            f"Reverse auction · {auction_stage}" if auction_stage else
+            "Reverse auction schedule published" if auction_schedule else "Reverse auction announced"
+        )
+    elif global_listing and effective == "awaiting_verification":
+        data["procurement_stage"] = "GTE ongoing listing · independent legal review pending"
+
+    # Keep the legacy verification filter separate from the procurement decision.
+    if data["review_state"] in {"excluded", "review"}:
+        data["status"] = data["review_state"]
+    elif effective in {"submission_closed", "expired"}:
+        data["status"] = "closed"
+    elif effective in {"cancelled", "withdrawn"}:
+        data["status"] = effective
+    else:
+        data["status"] = "active" if active else "unverified"
+    for key, horizon in (("closing_24h", 1), ("closing_3", 3), ("closing_7", 7), ("closing_14", 14)):
+        data[key] = active and data["deadline"] <= now + timedelta(days=horizon)
 
     reasons = []
     secondary_badges = []
@@ -361,16 +445,16 @@ def describe_tender(row, now):
     else:
         if not confirmed:
             reasons.append(
-                "Complete official BOQ and bid original established no qualifying critical-care equipment."
+                "The reviewed official purchase schedule lists no qualifying critical-care equipment."
                 if non_qualifying_boq
                 else "Purchased equipment still needs document evidence."
             )
-        if geography == "unverified":
+        if confirmed and data["recorded_region"] and not target_region_confirmed:
+            reasons.append("The confirmed equipment still needs a matching target delivery destination.")
+        elif geography == "unverified":
             reasons.append("Delivery destination still needs confirmation.")
         elif outside:
             reasons.append("The documented delivery destinations are outside the six target regions.")
-        elif confirmed and not data["verified_equipment_regions"]:
-            reasons.append("The confirmed equipment still needs a matching target delivery destination.")
         if deadline == "unknown":
             reasons.append("Official submission deadline is unknown.")
         elif deadline == "date_only":
@@ -397,20 +481,14 @@ def describe_tender(row, now):
             not data["checked"] or data["checked"] < now - timedelta(days=7)
         ):
             reasons.append("The official status check needs refreshing.")
-        if upcoming:
+        if upcoming and not terminal_status:
             reasons.append("The official submission window opens on a future date.")
 
         # A tender has one primary disposition. Supporting badges can overlap.
-        if procurement in {"cancelled", "withdrawn"}:
-            primary_disposition = "cancelled"
-        elif expired:
-            primary_disposition = "expired"
-        elif active:
-            primary_disposition = "verified_active"
-        elif upcoming:
-            primary_disposition = "verified_upcoming" if verified_upcoming else "published_upcoming"
-        elif auction:
-            primary_disposition = "reverse_auction"
+        if terminal_status or effective in {
+            "expired", "verified_active", "verified_upcoming", "published_upcoming", "reverse_auction"
+        }:
+            primary_disposition = "cancelled" if effective == "withdrawn" else effective
         elif outside:
             primary_disposition = "outside_target"
         elif non_qualifying_boq:
@@ -421,14 +499,12 @@ def describe_tender(row, now):
             primary_disposition = "human_review"
         elif portal_blocked:
             primary_disposition = "external_blocked"
-        elif likely_active:
-            primary_disposition = "likely_active"
+        elif effective == "likely_active":
+            primary_disposition = effective
             if data["status"] == "review" and confirmed and not any("review" in r.lower() for r in reasons):
                 reasons.append("Equipment classification still awaits review confirmation.")
             if not reasons:
                 reasons.append("Official verification requirements remain incomplete.")
-        elif unresolved_amendment:
-            primary_disposition = "human_review"
         elif past_deadline_unverified:
             primary_disposition = "historical_unverified"
         else:
@@ -452,24 +528,9 @@ def describe_tender(row, now):
             else "outside_target" if geography == "outside_target"
             else "unverified"
         )
-        if procurement in {"cancelled", "withdrawn"}:
-            lifecycle_dim = "cancelled"
-        elif expired:
-            lifecycle_dim = "expired"
-        elif auction:
-            lifecycle_dim = "reverse_auction"
-        elif upcoming:
-            lifecycle_dim = "upcoming"
-        elif procurement == "open":
-            lifecycle_dim = "open"
-        elif past_deadline_unverified:
-            lifecycle_dim = "past_deadline_unverified"
-        else:
-            lifecycle_dim = "unknown"
-
         if active or verified_upcoming:
             workflow_dim = "verified"
-        elif primary_disposition in {"cancelled", "expired", "reverse_auction", "outside_target", "non_qualifying"}:
+        elif terminal_status or primary_disposition in {"expired", "reverse_auction", "outside_target", "non_qualifying"}:
             workflow_dim = "resolved_out_of_scope"
         elif has_active_job:
             workflow_dim = "in_progress"
@@ -492,10 +553,12 @@ def describe_tender(row, now):
             legal_dim = "amendment_review"
         elif listing_change_pending:
             legal_dim = "listing_change_pending"
-        elif procurement in {"cancelled", "withdrawn", "closed"}:
+        elif unresolved_legal_stage:
+            legal_dim = "evidence_review"
+        elif terminal_status:
             legal_dim = "cleared"
         elif procurement == "open" and deadline == "exact" and not (global_listing and not active):
-            if expired or (data["checked"] and data["checked"] >= now - timedelta(days=7)):
+            if expired or fresh:
                 legal_dim = "cleared"
             else:
                 legal_dim = "stale"
@@ -505,7 +568,7 @@ def describe_tender(row, now):
         dimensions = TenderDimensions(
             equipment=equip_dim,
             geography=geo_dim,
-            lifecycle=lifecycle_dim,
+            lifecycle=effective,
             workflow=workflow_dim,
             legal=legal_dim,
         )
@@ -540,6 +603,12 @@ def describe_tender(row, now):
 
     return Tender(
         **data,
+        evaluated_at=now,
+        official_status=official_status,
+        official_status_observed_at=checked,
+        status_freshness=("unknown" if not checked else "future" if checked > now else "fresh" if fresh else "stale"),
+        effective_procurement_status=effective,
+        legal_holds=holds,
         primary_disposition=primary_disposition,
         dimensions=dimensions,
         secondary_badges=secondary_badges,
@@ -549,14 +618,17 @@ def describe_tender(row, now):
         confirmed_equipment=confirmed,
         target_region_confirmed=target_region_confirmed,
         verification_reasons=reasons,
-        equipment_verification=("excluded" if excluded else "confirmed" if confirmed else "ambiguous"),
+        equipment_verification=dimensions.equipment,
         geography_verification=geography,
         deadline_verification=deadline,
     )
 
 
-def read_tender_register(conn: Connection) -> list[Tender]:
-    now = conn.scalar(text("SELECT now()"))
+def read_tender_register(conn: Connection, evaluated_at: datetime | None = None, *, ids: list[UUID] | None = None) -> list[Tender]:
+    # PostgreSQL's eligibility views use the transaction timestamp. Pin every other
+    # clock in this snapshot to that same instant, including all Python decisions.
+    if evaluated_at is None:
+        evaluated_at = conn.scalar(text("SELECT transaction_timestamp()"))
     rows = conn.execute(text(f"""
         WITH deadline_history AS (
             SELECT tender_id,deadline_date,deadline_time,checked_at,
@@ -566,11 +638,11 @@ def read_tender_register(conn: Connection) -> list[Tender]:
             WINDOW history AS (PARTITION BY tender_id ORDER BY id)
         ), extensions AS (
             SELECT tender_id FROM deadline_history
-            WHERE checked_at >= now() - interval '7 days'
+            WHERE checked_at >= :evaluated_at - interval '7 days'
               AND (deadline_date > previous_date OR (deadline_date=previous_date AND deadline_time>previous_time))
             UNION
             SELECT tender_id FROM verification_evidence
-            WHERE field='deadline_extended' AND observed_at >= now() - interval '7 days'
+            WHERE field='deadline_extended' AND observed_at >= :evaluated_at - interval '7 days'
         )
         SELECT t.id AS key, {JAMMU_RECORD_ENABLED} AS automatic_record,
             coalesce(t.verified_reference,t.official_id) AS id, t.title, s.name AS source,
@@ -589,25 +661,27 @@ def read_tender_register(conn: Connection) -> list[Tender]:
                 ORDER BY mirror.id DESC LIMIT 1) AS review_under,
             t.review_state,
             t.procurement_status, t.deadline_verified,
+            (SELECT e.value FROM verification_evidence e WHERE e.tender_id=t.id
+                AND e.field IN ('effective_terminal_status','effective_procurement_status')
+                AND e.value IN ('cancelled','withdrawn','closed','under_evaluation','awarded','retendered')
+                AND e.observed_at<=:evaluated_at AND (t.verification_at IS NULL OR e.observed_at>=t.verification_at)
+                ORDER BY e.observed_at DESC,e.id DESC LIMIT 1) AS terminal_status,
             (SELECT e.value FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='ra_evaluation_stage'
-                AND e.observed_at>=now()-interval '7 days' ORDER BY e.id DESC LIMIT 1) AS auction_stage,
+                AND e.observed_at>=:evaluated_at-interval '7 days' ORDER BY e.id DESC LIMIT 1) AS auction_stage,
             EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='ra_scheduled_start') AS auction_schedule,
             EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='gte_listing_status'
-                AND e.observed_at>=now()-interval '7 days') AS global_listing,
+                AND e.observed_at>=:evaluated_at-interval '7 days') AS global_listing,
             (SELECT e.value FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='gte_listed_end'
                 ORDER BY e.observed_at DESC,e.id DESC LIMIT 1) AS gte_reported_closing,
             t.auto_verification_conflict AS date_conflict, a.id IS NOT NULL AS is_active,
             EXISTS (SELECT FROM pending_tender_legal_review c WHERE c.tender_id=t.id AND c.kind='listing_change')
                 AS listing_change_pending,
-            coalesce(a.deadline <= now() + interval '3 days',false) AS closing_3,
-            coalesce(a.deadline <= now() + interval '24 hours',false) AS closing_24h,
-            coalesce(a.deadline <= now() + interval '7 days',false) AS closing_7,
-            coalesce(a.deadline <= now() + interval '14 days',false) AS closing_14,
-            t.first_seen >= now() - interval '7 days' AS recently_discovered,
+            EXISTS(SELECT FROM unresolved_verification_legal_stages l WHERE l.tender_id=t.id) AS unresolved_legal_stage,
+            t.first_seen >= :evaluated_at - interval '7 days' AS recently_discovered,
             (SELECT max(p.completed_at) FROM scan_pages p
              WHERE p.source_key='gem' AND p.status='completed'
                 AND p.url='https://bidplus.gem.gov.in/all-bids'
-                AND p.completed_at>=now()-interval '3 days' AND p.tender_ids @> ARRAY[t.id::text])
+                AND p.completed_at>=:evaluated_at-interval '3 days' AND p.tender_ids @> ARRAY[t.id::text])
                 AS last_gem_sighting,
             x.tender_id IS NOT NULL AS recently_extended,
             EXISTS(SELECT FROM pending_tender_legal_review a WHERE a.tender_id=t.id AND a.kind='amendment')
@@ -616,16 +690,18 @@ def read_tender_register(conn: Connection) -> list[Tender]:
                 SELECT FROM current_delivery_evidence e WHERE e.tender_id=t.id AND e.outside AND NOT e.unresolved))
                 AS outside_target,
             {NON_QUALIFYING_BOQ_SQL} AS non_qualifying_boq,
-            ARRAY(SELECT tr.region_key FROM current_tender_regions tr WHERE tr.tender_id=t.id) AS region_keys,
+            ARRAY(SELECT tr.region_key FROM current_tender_regions tr JOIN regions r ON r.key=tr.region_key
+                WHERE tr.tender_id=t.id ORDER BY r.sort_order) AS region_keys,
+            (SELECT jsonb_object_agg(key,label) FROM regions) AS region_labels,
             coalesce((SELECT jsonb_object_agg(category_key,region_keys) FROM (
                 SELECT category_key,array_agg(region_key ORDER BY region_key) AS region_keys
                 FROM verified_equipment_destinations d WHERE d.tender_id=t.id GROUP BY category_key
             ) matched), '{{}}'::jsonb) AS verified_equipment_regions,
             ARRAY(SELECT DISTINCT category_key FROM tender_items i WHERE i.tender_id=t.id
-                  AND i.classification='confirmed' AND category_key IS NOT NULL) AS confirmed_category_keys,
+                  AND i.classification='confirmed' AND category_key IS NOT NULL ORDER BY category_key) AS confirmed_category_keys,
             ARRAY(SELECT DISTINCT category_key FROM tender_items i WHERE i.tender_id=t.id
                   AND i.classification='review' AND t.review_state='review'
-                  AND category_key IS NOT NULL) AS candidate_category_keys,
+                  AND category_key IS NOT NULL ORDER BY category_key) AS candidate_category_keys,
             (SELECT CASE WHEN count(*)=count(quantity) AND (count(*)=1 OR (
                  count(*)=count(nullif(btrim(quantity_unit),'')) AND count(DISTINCT lower(btrim(quantity_unit)))=1
              )) THEN sum(quantity) END
@@ -644,14 +720,6 @@ def read_tender_register(conn: Connection) -> list[Tender]:
                  AND i.category_key = c.key AND (
                     i.classification = 'confirmed' OR (t.review_state = 'review' AND i.classification = 'review')
                  ))) AS category,
-            CASE
-                WHEN t.review_state = 'excluded' THEN 'excluded'
-                WHEN t.review_state = 'review' THEN 'review'
-                WHEN t.procurement_status IN ('closed','cancelled','withdrawn') THEN t.procurement_status
-                WHEN t.procurement_status='open' AND t.deadline_verified AND t.deadline <= now() THEN 'closed'
-                WHEN a.id IS NOT NULL THEN 'active'
-                ELSE 'unverified'
-            END AS status,
             (t.verified_reference IS NULL AND (
                 t.official_id ~ '^[0-9a-f]{{16}}$' OR lower(t.official_id) LIKE '%.pdf'
                 OR t.official_id LIKE 'listing:%'
@@ -678,51 +746,55 @@ def read_tender_register(conn: Connection) -> list[Tender]:
             )) AS has_automatic_source
         FROM tenders t JOIN sources s ON s.key = t.source_key
         LEFT JOIN active_tenders a ON a.id = t.id
-        LEFT JOIN current_submission_windows w ON w.tender_id=t.id
+        LEFT JOIN applicable_submission_windows w ON w.tender_id=t.id
         LEFT JOIN upcoming_tenders u ON u.id=t.id
         LEFT JOIN extensions x ON x.tender_id=t.id
         LEFT JOIN LATERAL (
             SELECT j.state, j.error_code FROM verification_jobs j
             WHERE j.tender_id=t.id AND j.action<>'reprocess_saved' ORDER BY j.id DESC LIMIT 1
         ) latest_job ON true
+        WHERE :all_rows OR t.id=ANY(CAST(:ids AS uuid[]))
         ORDER BY t.deadline ASC NULLS LAST, t.title, t.id
-    """), {"auto_sources": list(AUTOMATIC_SOURCES)}).mappings().all()
-    return [describe_tender(row, now) for row in rows]
+    """), {"auto_sources": list(AUTOMATIC_SOURCES), "evaluated_at": evaluated_at,
+           "all_rows": ids is None, "ids": ids or []}).mappings().all()
+    tenders = [describe_tender(row, evaluated_at) for row in rows]
+    quantities = regional_quantities_by_tender(conn, [t.key for t in tenders if t.target_region_confirmed])
+    for tender in tenders:
+        tender.regional_quantities = [
+            {key: item[key] for key in ("category_key", "item", "unit", "by_region")}
+            for item in quantities.get(tender.key, ()) if item["by_region"]
+        ]
+    return tenders
 
 
 def read_overview(conn: Connection) -> Overview:
-    counts = conn.execute(text("""
-        SELECT count(*) AS active,
-            count(*) FILTER (WHERE deadline <= now() + interval '24 hours') AS closing_24h,
-            count(*) FILTER (WHERE deadline <= now() + interval '3 days') AS closing_3,
-            count(*) FILTER (WHERE deadline <= now() + interval '7 days') AS closing_7,
-            count(*) FILTER (WHERE deadline <= now() + interval '14 days') AS closing_14,
-            (SELECT count(*) FROM tenders t WHERE review_state = 'review') AS review
-        FROM active_tenders
-    """)).mappings().one()
-    categories = conn.execute(text("""
-        SELECT c.key, c.label, count(DISTINCT a.id) AS active,
-            count(DISTINCT t.id) FILTER (WHERE i.classification='confirmed') AS confirmed,
-            count(DISTINCT t.id) FILTER (WHERE i.classification='review' AND t.review_state='review') AS candidates
-        FROM categories c
-        LEFT JOIN tender_items i ON i.category_key = c.key
-        LEFT JOIN tenders t ON t.id=i.tender_id AND t.review_state<>'excluded'
-        LEFT JOIN active_tenders a ON a.id = t.id AND EXISTS (
-            SELECT FROM verified_equipment_destinations d WHERE d.tender_id=a.id AND d.category_key=c.key)
-        GROUP BY c.key ORDER BY c.sort_order
-    """)).mappings().all()
-    regions = conn.execute(text("""
-        SELECT r.key, r.label, count(DISTINCT a.id) AS active
-        FROM regions r
-        LEFT JOIN verified_equipment_destinations tr ON tr.region_key = r.key
-        LEFT JOIN active_tenders a ON a.id = tr.tender_id
-        GROUP BY r.key ORDER BY r.sort_order
-    """)).mappings().all()
+    evaluated_at = conn.scalar(text("SELECT transaction_timestamp()"))
+    tenders = read_tender_register(conn, evaluated_at)
+    active = [tender for tender in tenders if tender.effective_procurement_status == "verified_active"]
+    counts = {"active": len(active), **{
+        field: sum(getattr(tender, field) for tender in active)
+        for field in ("closing_24h", "closing_3", "closing_7", "closing_14")
+    }}
+    included = [tender for tender in tenders if tender.primary_disposition != "excluded"]
+    categories = []
+    for key, label in conn.execute(text("SELECT key,label FROM categories ORDER BY sort_order")):
+        categories.append(Bucket(
+            key=key, label=label,
+            active=sum(key in item.verified_equipment_regions for item in active),
+            confirmed=sum(key in item.confirmed_category_keys for item in included),
+            candidates=sum(key in item.candidate_category_keys for item in included),
+            target_region_confirmed=sum(key in item.verified_equipment_regions for item in included),
+        ))
+    regions = []
+    for key, label in conn.execute(text("SELECT key,label FROM regions ORDER BY sort_order")):
+        regions.append(Bucket(
+            key=key, label=label, active=sum(key in item.region_keys for item in active),
+            target_region_confirmed=sum(key in item.region_keys for item in included),
+        ))
     sources = conn.execute(text("""
         SELECT s.key, s.name, r.label AS region, s.url, s.status, s.detail
         FROM sources s LEFT JOIN regions r ON r.key = s.region ORDER BY s.name
     """)).mappings().all()
-    tenders = read_tender_register(conn)
     bucket_counts = Counter(key for item in tenders for key in item.buckets)
     disposition_counter = Counter(
         item.primary_disposition for item in tenders if item.primary_disposition != "excluded"
@@ -733,43 +805,31 @@ def read_overview(conn: Connection) -> Overview:
             SELECT DISTINCT ON (source_key) source_key, scan_id
             FROM scan_pages JOIN scans ON scans.id=scan_pages.scan_id
             ORDER BY source_key, started_at DESC, scan_id DESC
-        ), deadline_history AS (
-            SELECT tender_id,deadline_date,deadline_time,checked_at,
-                lag(deadline_date) OVER history AS previous_date,
-                lag(deadline_time) OVER history AS previous_time
-            FROM tender_verifications WHERE deadline_date IS NOT NULL
-            WINDOW history AS (PARTITION BY tender_id ORDER BY id)
-        ), extensions AS (
-            SELECT h.tender_id FROM deadline_history h
-            WHERE h.checked_at >= now() - interval '7 days'
-              AND (h.deadline_date>previous_date OR (h.deadline_date=previous_date AND deadline_time>previous_time))
-            UNION
-            SELECT tender_id FROM verification_evidence
-            WHERE field='deadline_extended' AND observed_at >= now() - interval '7 days'
         )
         SELECT (SELECT count(DISTINCT source_key) FROM source_observations) AS observed_sources,
             (SELECT count(DISTINCT p.source_key) FROM scan_pages p JOIN latest l USING (source_key, scan_id)
              WHERE p.status='failed') AS source_failures,
             (SELECT count(*) FROM scan_assistance WHERE status IN ('open','deferred')) AS captcha_required,
-            (SELECT count(*) FROM tenders t WHERE review_state <> 'excluded'
-                AND first_seen >= now() - interval '7 days') AS newly_discovered,
-            (SELECT count(*) FROM extensions x JOIN tenders t ON t.id=x.tender_id
-                WHERE t.review_state<>'excluded')
-                AS recently_extended,
             (SELECT max(finished_at) FROM scans WHERE status='completed') AS last_successful_scan,
-            (SELECT max(verification_at) FROM active_tenders) AS last_official_verification,
             coalesce((SELECT frequency FROM local_scan_schedule WHERE id),'off') AS scan_schedule
     """)).mappings().one()
     review_count = sum((row.status == "review" or row.material_review) and not row.review_under for row in tenders)
     confirmed_equipment = sum(row.confirmed_equipment for row in tenders)
     target_region_confirmed = sum(row.target_region_confirmed for row in tenders)
     return Overview.model_validate(dict(
+        evaluated_at=evaluated_at,
         counts={**counts, "review": review_count},
         categories=categories,
         regions=regions,
         sources=sources,
         tenders=tenders,
-        coverage={**coverage, "material_review": sum(row.material_review for row in tenders)},
+        coverage={
+            **coverage, "material_review": sum(row.material_review for row in tenders),
+            "newly_discovered": sum(row.recently_discovered for row in included),
+            "recently_extended": sum(row.recently_extended for row in included),
+            "last_official_verification": max((row.checked for row in active if row.checked), default=None),
+        },
+        procurement_status_counts=Counter(row.effective_procurement_status for row in included),
         buckets={key: bucket_counts[key] for key in REGISTER_BUCKETS},
         disposition_counts=disposition_counts,
         confirmed_relevant=confirmed_equipment,

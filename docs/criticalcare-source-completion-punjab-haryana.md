@@ -1,0 +1,90 @@
+# Punjab and Haryana source completion, 11 December 2026
+
+This report records identified-client checks in IST from the Desktop checkout on `main`. The regional work used read-only database access. The central completion report owns the persisted scan, API, dashboard and final count comparisons. The observations below are measurements of the official registers and their files. They must not be added to database totals a second time.
+
+## New direct discovery
+
+| Region and requirement | Starting status | Working capability | Live measurement | Remaining gap |
+|---|---|---|---|---|
+| Punjab · `bfuhs` | Shared publication | The [university homepage](https://bfuhs.ac.in/) links its [new procurement page](https://bfuhs.ggsmch.org/tenders/), which embeds the [official register](https://examination.bfuhsonline.ac.in/onlinetender/tenderview.aspx). Read the complete dated register in each scan mode. Follow the individual View control for each equipment lead. | 12:44:49. One complete listing with 2,302 unique public serials dated 2 May 2024 through 10 December 2026. Sixteen were dated 1–10 December. Four generic equipment quotations produced four distinct first-party PDF links and four successful PDF downloads by 12:45:00. | Partial automation. No tracked device in these four schedules. A listing date is not a submission window. The department portal, independent cancellation history, separate GeM publications and indirect equipment packages still require comparison. |
+| Punjab · `ggsmch` | Shared publication | Label requests naming the hospital in the BFUHS table with `listing_institution=ggsmch`. Avoid a duplicate register for the same publisher. | 210 explicitly named records. The hospital issued each of the four generic originals above. A separate test of [serial 5502](https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_5502.pdf), published 17 November, confirmed the Faridkot Medical Superintendent and IUI laboratory supplies. | Shared publication with direct documentary support. The 210 count uses explicit title matches only. It does not assign all university procurement to the hospital. |
+| Haryana · `bps-gmc` | Manual only | [BPS News Detail](https://bpsgmckhanpur.ac.in/news-details.aspx) publishes sealed and electronic quotations independently of the external tender menu. Quick reads the first page. Deep and Comprehensive follow the published page controls. A resumed checkpoint follows visible page groups from a fresh form. | Page 1 at 12:43:16 gave 5 procurement rows from 25 mixed notices. Page 2 at 12:40 gave 11 from 25. The public page 11 control led to page 12 at 12:43:19 with 23 from 25, including one historical target acquisition. The [page-one original](https://bpsgmckhanpur.ac.in/rwe/documents/Doc_d1e9f606fc.pdf) requested two training manikins. | Partial automation. Those three reviewed result pages have 39 procurement observations. Page 11 was a navigation step. No claim of complete archive traversal. The register has no reliable row date. Exact issuer, eligibility, amendments and current status require the originals. |
+
+Both discovery paths keep postback state in memory for one checkpoint and validate page controls, serials, document host and path. The BFUHS returned PDF must agree with the public serial and year. Download parameters used only for the display clock are removed after matching. The live register responses supply listing metadata. Only a verified primary document can supply the purchase or deadline evidence below.
+
+The integrated Desktop scan subsequently stored 2,302 BFUHS observations in one completed checkpoint, including the 210 GGSMCH titles and four generic leads. BPS stored 28 procurement observations from two completed checkpoints, including the one Jind lead. The 11 additional page-two observations were a navigation check outside those saved checkpoints. The five stored tender IDs matched the listings and the reviewed-original lookup. These counts overlap with the live samples above.
+
+## Official originals and closing dates
+
+The evidence review matched all five adapter identities to the original SHA-256 digests. Visual inspection established each submission date and time. These are original historical deadlines. No current opportunity, award or final amendment status follows from them.
+
+| Source and document | Listing ID | Original closing time IST | Evidence |
+|---|---|---|---|
+| BPS · [Purchase/2025/8770](https://bpsgmckhanpur.ac.in/rwe/documents/Doc_6b686f33a2.pdf) | `2b7fa7630e7dbc1e` | 26 Aug 2025, 11:00 | Page 1 names Government Medical College Haibatpur, Jind as issuer. Page 3, Annexure 1 rows 2 and 4 request two multipara monitors and one defibrillator. The FOR clause below the table assigns supply to that college. The separate fetal monitor is excluded. BPS is the publisher. |
+| BFUHS · [5010](https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_5010.pdf) | `0b091ac37fb69924` | 22 Jun 2026, 17:00 | Dental instruments on pages 1–2. Page 3 gives a handwritten receipt date and printed time. The hospital issued this on 3 June and BFUHS listed it on 4 June. |
+| BFUHS · [4953](https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_4953.pdf) | `b5eb272eb3eda89e` | 28 May 2026, 17:00 | Dental instruments. Receipt date and printed time on page 3. |
+| BFUHS · [4895](https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_4895.pdf) | `27e771b0443a7c86` | 6 May 2026, 17:00 | Dental instruments. Receipt date and printed time on page 3. |
+| BFUHS · [2490](https://examination.bfuhsonline.ac.in/OnlineTender/tender/2024/Tender_2490.pdf) | `bd3df975bb828732` | 17 Dec 2024, 17:00 | Laboratory supplies including graduated filter tips. Receipt date and printed time on page 2. |
+
+No bedside-monitor purchase was inferred from the Bathinda HLL workstation package. The separate NCI Jhajjar monitor and ventilator lots and their own amended deadlines remain as recorded in the [HITES evidence report](criticalcare-continuation-hites-archive.md). No programme-level date was inferred.
+
+## PHSC and HMSCL procurement evidence
+
+At 11:48 the [Punjab](https://eproc.punjab.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page) and [Haryana](https://etenders.hry.nic.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page) organisation endpoints returned session-expired pages with HTTP 200. Both landing pages at 11:50 showed user-login controls. Neither result is an empty procurement listing. The PHSC institutional robots request failed during TLS. No login or challenge was submitted.
+
+The indexed [PHSC ventilator amendment](https://eproc.punjab.gov.in/nicgep/app?component=%24DirectLink_10&page=FrontEndTenderDetails&service=direct&session=T&sp=SZJhZZgFwoC2K0cKhkb8JoA%3D%3D) names `2026_DHFW_162060_1`. Corrigendum 23, dated 18 August, shows a 24 August 2026 16:00 submission end. The [separate monitor proceedings](https://eproc.punjab.gov.in/nicgep/app?component=%24DirectLink_0&page=Home&service=direct&session=T&sp=SHyGVsW%2BvTu%2Bhx8WTxEt6ag%3D%3D) identify `2026_DHFW_162062_1` and a 14 March proceeding. Both use `PHSC/Proc./CCB/2025-26/80`. The state pages say the download period is over. Neither provides facility allocations. The original technical schedules, financial BOQs, installation quantities, any separate monitor extensions and award or cancellation records need the exact issuer copies. The SAS Nagar meeting and opening venue proves no hospital allocation.
+
+The read-only database check confirmed seven tracked catalogue matches. HMSCL's [notices](https://hmscl.org.in/Notices.aspx) returned an explicit zero at 11:48. Its [equipment procurement page](https://hmscl.org.in/Page.aspx?slug=equipment-procurement) linked to [Active](https://hmscl.org.in/Page.aspx?slug=equipment-tenders) and [All Published](https://hmscl.org.in/Page.aspx?slug=equipment-tenders&category=EQUIPMENT&portal=&dateStatus=&sort=CLOSING_SOON&q=&pageSize=10&page=1). At 12:38 and 12:39 each returned a seven-column table, zero published rows and a 0–0 of 0 range. The existing 58-entry catalogue was not refetched. No row parser was inferred from an empty body.
+
+| Catalogue series and trailing order number | Equipment | Procurement evidence still needed |
+|---|---|---|
+| 380-H · 9905-9906 | Neonatal ventilator | No matching public original identified. Keep this 2026–27 entry distinct from 1411-1412. |
+| 380-H · 1411-1412 | Neonatal ventilator | No exact 2025–26 tender, purchase allocation or consignee identified. |
+| 406-H · 4247 | Automated external defibrillator | Need original, order quantity and hospital schedule. |
+| 440-H · 7236-37 | High-frequency mobile C-arm | Need the exact award-to-bid link and site-specific call-off. |
+| 440-H · 7240 | High-frequency mobile C-arm | Keep the separate order identity even though both validity ranges match. |
+| 472-H · 10699-10700 | Biphasic defibrillator | Need original, order quantity and hospital schedule. |
+| 494-H · 10686-10687 | Syringe infusion pump | The [state tender](https://etenders.hry.nic.in/nicgep/app?component=%24DirectLink&page=FrontEndTenderDetails&service=direct&session=T&sp=S%2FF9IWR9F02vYuKyYAJwYGeSJge%2FMOuBR%2BaAsI38I%2Bs4%3D) names `2025_HBC_466638_1` and the matching 494-H equipment series. The [second extension](https://etenders.hry.nic.in/nicgep/app?component=%24DirectLink_10&page=FrontEndTenderDetails&service=direct&session=T&sp=SMQzLYuFjbgKcoGm%2BYo0XGg%3D%3D) shows 21 Aug 2025 14:00 through 19 Sep 2025 13:00 after two extensions. The download window has closed. The series match does not establish which award generated this order, the purchased quantity or the delivery site. |
+
+## Other individual requirements
+
+The following table uses the [starting registry](criticalcare-continuation-source-coverage.md) and [previous route evidence](additive-expansion-punjab-haryana.md). Existing source adapters were checked at 12:50 on their first normal public listing only. These are parser observations, not numbers of new opportunities. The national GeM checkpoint disposition is recorded separately by the integration workstream.
+
+| Region · source | Starting position | Official evidence and outcome | Remaining blocker or next action |
+|---|---|---|---|
+| Punjab · `punjab-eproc` | Partial | Session error on the organisation index. | Establish a permitted fresh public session or use manual assistance. |
+| Punjab · `pilbs-mohali` | Dedicated gap | The [DMER equipment notice](https://eproc.punjab.gov.in/nicgep/app?component=%24DirectLink&page=FrontEndTenderDetails&service=direct&session=T&sp=S9wVeav9Y4JA82%2BhYhr6x6OSJge%2FMOuBR%2BaAsI38I%2Bs4%3D) identifies PILBS/2025/005 and `2025_DMER_150482_1`. The work description specifies blood-storage refrigerators. | Historical issuer evidence only. Current buyer results require the state listing or a lawful GeM or CPPP publication. Preserve institutional reuse restrictions. |
+| Punjab · `aims-mohali` | Manual | DMER's known `2025_DMER_132584_1` is a separate anaesthesia package. | Current DMER results and official attachments unavailable through the observed session. |
+| Punjab · `phsc` | Manual | Separate Medical Wing notices and ERS108 buyer logic preserved. | Obtain exact technical and BOQ originals, including device lines in ambulance packages. |
+| Punjab · `punjab-health` | Manual | PHSC Medical Wing is evidenced under the department. | State index failed. Independent branch and State Health Agency documents still needed. |
+| Punjab · `punjab-dmer` | Shared | BFUHS is newly directly reachable, distinct from other DMER institutions. | Other buyers remain dependent on state access. |
+| Punjab · `punjab-district-hospitals` | Dedicated gap | Existing Faridkot and Hoshiarpur examples are works. GGSMCH is a separate medical college hospital. | Require a district hospital procurement schedule. Do not transfer GGSMCH evidence. |
+| Punjab · `gmc-patiala` and Rajindra | Partial | [Register](https://tenders.gmcpatiala.edu.in/) returned 94 observations, latest listed close 22 October 2026, no title lead. | Stale Active labels and shared document names need notice-specific review. |
+| Punjab · `gmc-amritsar` and Guru Nanak Dev Hospital | Partial | [Mixed notices](https://www.gmc.edu.in/notices) returned one procurement observation, no title lead. | No new evidence for filtered archives or the previously denied attachment host. |
+| Punjab · `nhm-punjab` | Partial | [Active and Closed](https://nhm.punjab.gov.in/nhmwebsite/tender.php) supplied 24 entries and no title lead. | Match separately published amendments before legal verification. |
+| Punjab · `bbmb-nangal` | Dedicated gap | Hospital directory and the board-wide buyer scope remain separate. | Board reuse requires permission. A GeM result needs a hospital and exact delivery match. Exclude power works. |
+| Punjab · `northern-railway-firozpur` and `ireps` | Dedicated gap and manual | At 11:48 [IREPS](https://www.ireps.gov.in/) robots disallowed the listing. [Northern Railway tenders](https://nr.indianrailways.gov.in/offerings/tenders) robots could not be verified. | Use the manual Medical department and Firozpur division search, or explicit GeM consignee schedules. |
+| Punjab · `jalandhar-defence-health` and `defence-eproc` | Dedicated gap and manual | At 11:50 [Defence procurement](https://defproc.gov.in/nicgep/app) robots could not be verified. | Use legitimate human-assisted search or an exact GeM Military Hospital delivery document. |
+| Punjab · `pgimer-satellites` | Permission | The prior PGIMER Sangrur example is maintenance. | Check exact Sangrur CPPP or GeM goods notices, or obtain institutional permission. |
+| Punjab · `esic-punjab-chandigarh` | Permission | Ludhiana works and ambulance service examples do not establish device purchases. | Direct reuse still needs permission. Match an ESIC GeM or CPPP acquisition to the facility. |
+| Punjab · `hbch-punjab` | Manual | Prior CPPP Mohali branch publishes for both Mullanpur and Sangrur. | Check consignee schedules individually. A pre-bid address cannot identify the installation site. |
+| Punjab · `tmc` | Permission | Institutional republication remains restricted. | Obtain permission or use CPPP and GeM originals. |
+| Punjab · `aiims-bathinda` | Manual | Institutional reuse and direct links are permission-sensitive. | Use exact GeM and CPPP buyer records. The HLL package is for a different institution. |
+| Haryana · `haryana-etenders` | Partial | Session error on the organisation index. | State-level documents and current buyer listings remain unverified. |
+| Haryana · `mamc-agroha` | Dedicated gap | Existing `2025_HRY_480243_2` extension to 10 February 2026 at 17:00 is historical. | College robots previously denied access. No automated retry of that restriction. Check the exact buyer when the state listing returns. |
+| Haryana · `pgims-rohtak` | Shared | Direct robots request timed out at 11:48. UHSR and the prior GeM pump publication remain independent evidence. | Use PGIMS-issued UHSR documents and verify the buyer on GeM. |
+| Haryana · `uhsr-rohtak` | Partial | [Current table](https://uhsr.ac.in/tenders) returned seven notices, latest listed end 15 December, no title lead. | Separate quotation pager remains enabled. Review independent state amendments and schedules. |
+| Haryana · `kcgmc-karnal` | Partial | [Tender table](https://kcgmc.edu.in/Tender/Tender) returned 193 rows and four possible packages, latest listed close 11 December. | Four leads are not a measure of new current opportunities. Existing archive and viewer remain in place. Separate quotations and state legal status require checks. |
+| Haryana · `shkm-gmc` | Reviewed listing | [Tender table](https://gmcmewat.ac.in/Tender) gave 36 observations, latest listed close 8 December, no title lead. | State amendments and issuer-specific coverage remain separate. |
+| Haryana · `gmc-narnaul` | Shared | The live SHKM result included the distinct Narnaul issuer tag. | Check Narnaul originals separately. |
+| Haryana · `aiims-nci-jhajjar` | Permission | Existing lot evidence preserved. | Exact programme-level amendment still needed. Do not reuse the two individual lot times. |
+| Haryana · `esic-haryana` | Permission | Prior ESIC Faridabad originals establish historical relevance. | Direct institutional reuse needs permission. Require a new facility-specific GeM or CPPP record. |
+| Haryana · `haryana-medical-education` | Manual | Department publishes through state eTenders. New BPS path supports an individual institution. | Reproduction policy and failed state session prevent wider confirmation. |
+| Haryana · `haryana-health` | Permission | Institutional reproduction requires permission. | Use the Civil Surgeon branch of the state portal when accessible. |
+| Haryana · `haryana-district-hospitals` | Shared | Existing Ambala example and Civil Surgeon routes preserved. | Jind college procurement is separate from a district hospital allocation. |
+
+## Implementation and verification
+
+Added `adapters/punjab_haryana_forms.py` for the two public Web Forms, `adapters/punjab_bfuhs.py` and `adapters/haryana_bps.py` for the new independent listings, and `reviewed_punjab_haryana.py` for the five checksum-bound reviews. The lead handles adapter registration, source configuration and the reviewed-original lookup. No existing regional adapter was replaced. Existing global schedule and scan settings were untouched by this workstream.
+
+The new tests in `tests/test_bfuhs_bps_registers.py` and four existing Punjab and Haryana suites passed together, **65 tests**. They cover true and unrelated equipment, publication identity, pagination, strict document routes, mixed notices, blocked and malformed pages, separate PHSC IDs, catalogue separation and rejection of mismatched evidence. Real-client verification additionally matched all five listing IDs, URLs and SHA-256 checksums against the captured originals. The ledger distinguishes direct evidence from official indexed notices unavailable to the running adapter.

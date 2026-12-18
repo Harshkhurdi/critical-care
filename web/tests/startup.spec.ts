@@ -31,8 +31,8 @@ test("loads live database metrics and opens an official notice", async ({ page, 
   await expect(sharedSource.getByRole("link", { name: "Import downloaded tender" })).toHaveAttribute("href", "#review-queue");
   const jammuSource = requiredSources.getByRole("row", { name: /AIIMS Jammu institutional connector/ });
   await expect(jammuSource).toBeVisible();
-  await expect(jammuSource).toContainText("Current institutional quotations");
-  await expect(jammuSource).toContainText("Tender archive");
+  await expect(jammuSource).toContainText("Excluded from automation");
+  await expect(jammuSource).toContainText("Historical quotation archive");
 
   await navigation.getByRole("link", { name: "Review Queue" }).click();
   await expect(page.getByRole("heading", { name: "Review candidates" })).toBeVisible();

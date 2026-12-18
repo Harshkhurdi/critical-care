@@ -24,12 +24,17 @@ CHANDIGARH_ADMINISTRATION = "Chandigarh Administration"
 JK_HEALTH = "Health and Medical Education"
 DOON_COLLEGE = "Principal - Government Doon Medical College Dehradun"
 GARHWAL_COLLEGE = "Principal Vir Chandra Singh Garhwali Institute of Medical Science and Research"
+HALDWANI_COLLEGE = "Principal - Government Medical College Haldwani"
+TATA_MEMORIAL = "Tata Memorial Centre"
+HP_MEDICAL_EDUCATION = "Directorate of Medical Education and Research"
+NAHAN_COLLEGE = "Dr. Y S Parmar Government Medical College Nahan"
 ORGANISATIONS = {
     **REGIONAL_ORGANISATIONS,
+    "cppp": (("tata-memorial-centre", TATA_MEMORIAL),),
     "chandigarh-etenders": (("administration-health", CHANDIGARH_ADMINISTRATION),),
     "jk-etenders": (("health-and-medical-education", JK_HEALTH),),
     "hp-etenders": (
-        ("medical-education", "Directorate of Medical Education and Research"),
+        ("medical-education", HP_MEDICAL_EDUCATION),
         ("medical-services", "Himachal Pradesh Medical Services Corporation Limited"),
         ("health-department", "Department of Health and Family Welfare"),
     ),
@@ -37,7 +42,7 @@ ORGANISATIONS = {
         ("base-hospital-kotdwar", "CMS Govt. Base Hospital Kotdwar"),
         ("nhm", "Director (NHM Uttarakhand Health and Family Welfare Society Dehradun)"),
         ("medical-health", "MHFW - DG (Medical Health)"),
-        ("gmc-haldwani", "Principal - Government Medical College Haldwani"),
+        ("gmc-haldwani", HALDWANI_COLLEGE),
         ("gmc-rudrapur", "Principal Government Medical College Rudrapur"),
         ("gmc-doon", DOON_COLLEGE),
         ("gmc-srinagar-garhwal", GARHWAL_COLLEGE),
@@ -52,8 +57,14 @@ REVIEWED_HEALTH_BRANCHES = {
         ("Govt. Medical College Doda",): ("gmc-doda",),
         ("JK MEDICAL SUPPLIES CORP LTD",): ("jkmscl",),
     },
+    TATA_MEMORIAL: {
+        ("Homi Bhabha Cancer Hospital and R C Mohali Punjab",): ("hbch-punjab", "tmc"),
+    },
 }
-INDIVIDUAL_BUYERS = {DOON_COLLEGE: ("gmc-doon",), GARHWAL_COLLEGE: ("gmc-srinagar-garhwal",)}
+INDIVIDUAL_BUYERS = {
+    DOON_COLLEGE: ("gmc-doon",), GARHWAL_COLLEGE: ("gmc-srinagar-garhwal",),
+    HALDWANI_COLLEGE: ("gmc-haldwani",),
+}
 
 
 def organisation_pages(source: str, portal: str) -> list[PageSpec]:
@@ -87,11 +98,16 @@ def organisation_link(html: str, page_url: str, organisation: str) -> tuple[str,
     entry = urlsplit(page_url)
     fields = parse_qsl(target.query, max_num_fields=5, keep_blank_values=True)
     query = dict(fields)
+    names = {"component", "page", "service", "session", "sp"}
+    if entry.netloc == "eprocure.gov.in" and "session" not in query:
+        # The central portal also publishes this count link without a session parameter.
+        names.remove("session")
     if (
         (target.scheme, target.netloc, target.path, target.fragment) != (entry.scheme, entry.netloc, entry.path, "")
-        or len(fields) != 5 or set(query) != {"component", "page", "service", "session", "sp"}
+        or len(fields) != len(names) or set(query) != names
         or not re.fullmatch(r"\$DirectLink(?:_[0-9]{1,5})?", query["component"])
-        or query["page"] != "FrontEndTendersByOrganisation" or query["service"] != "direct" or query["session"] != "T"
+        or query["page"] != "FrontEndTendersByOrganisation" or query["service"] != "direct"
+        or query.get("session", "T") != "T"
         or not re.fullmatch(r"S[A-Za-z0-9+/=]{1,512}", query["sp"])
     ):
         raise ValueError("The organisation count does not link to a recognized public listing.")
@@ -132,14 +148,16 @@ def parse_organisation_notices(html: str, page: PageSpec, source: str, organisat
         scoped = scoped_health_buyer_notice(source, organisation, notice, title)
         if scoped is None:
             continue
+        children = tuple(part.strip() for part in organisation_chain.split("||")[1:])
         if organisation in REVIEWED_HEALTH_BRANCHES:
             branches = REVIEWED_HEALTH_BRANCHES[organisation]
-            children = tuple(part.strip() for part in organisation_chain.split("||")[1:])
             if children not in branches:
                 continue
             scoped["listed_buyer_scopes"] = list(branches[children])
         elif organisation in INDIVIDUAL_BUYERS:
             scoped["listed_buyer_scopes"] = list(INDIVIDUAL_BUYERS[organisation])
+        elif organisation == HP_MEDICAL_EDUCATION and children[:1] == (NAHAN_COLLEGE,):
+            scoped["listed_buyer_scopes"] = ["gmc-nahan"]
         notices.append(scoped)
     return notices
 

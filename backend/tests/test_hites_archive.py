@@ -1,12 +1,13 @@
 """Regression tests for historical HITES archive provenance and per-bid amendments."""
 
+from functools import partial
 from io import BytesIO
 from zipfile import ZipFile
 
 import pymupdf
 import pytest
 
-from critical_app import attachments, scans
+from critical_app import scans
 from critical_app.adapters import hites, hites_archive
 from critical_app.adapters.listings import stable_hash
 from critical_app.adapters.types import FetchError
@@ -115,40 +116,45 @@ def official_archive(monkeypatch):
     monkeypatch.setattr(hites, "fetch_rows", lambda path, *_: (([PARENT] if path == "/tender" else rows), b"{}"))
     monkeypatch.setattr(hites_archive, "check_robots", lambda *_: None)
     monkeypatch.setattr(hites_archive, "public_get", lambda url, **_: raw[url])
-    monkeypatch.setattr(attachments, "retrieve_attachment", lambda url: {buyer_terms_url(ref): terms for ref in REFERENCES}[url])
-    return rows, raw, bids
+    return rows, raw, bids, {buyer_terms_url(ref): terms for ref in REFERENCES}
 
 
 def test_hites_archive_rejects_foreign_parent_before_download(official_archive, monkeypatch):
-    rows, _, _ = official_archive
+    rows, _, _, terms = official_archive
     monkeypatch.setattr(hites_archive, "public_get", lambda *_args, **_kwargs: pytest.fail("foreign file was fetched"))
     wrong = [{**rows[0], "tenderDTO": {**PARENT, "id": "1060"}}, *rows[1:]]
     with pytest.raises(FetchError, match="reviewed publication"):
-        hites_archive.inspect_archive(wrong, hites.ARCHIVE_URL)
+        hites_archive.inspect_archive(wrong, hites.ARCHIVE_URL, retrieve_reviewed_attachment=terms.__getitem__)
 
 
 def test_hites_archive_rejects_member_with_another_bid_on_the_cover(official_archive):
-    rows, raw, bids = official_archive
+    rows, raw, bids, terms = official_archive
     key = next(iter(bids))
     bids[key] = bid_file(REFERENCES[1], 1)
     raw["https://api.hllhites.com/data/HITES/tenders/_4469.zip"] = make_zip(bids)
     with pytest.raises(FetchError, match="reviewed publication"):
-        hites_archive.inspect_archive(rows, hites.ARCHIVE_URL)
+        hites_archive.inspect_archive(rows, hites.ARCHIVE_URL, retrieve_reviewed_attachment=terms.__getitem__)
 
 
-def test_hites_archive_assigns_exact_bid_chronology_and_retains_bytes(official_archive, test_schema, monkeypatch, tmp_path):
-    _, raw, bids = official_archive
-    monkeypatch.setenv("CRITICALCARE_RUNTIME_DIR", str(tmp_path))
-    migrate()
-    parent_key = stable_hash("hites", hites_archive.PARENT_ID)
-    with scans.transaction() as connection:
-        connection.execute("INSERT INTO sources (key,name,url) VALUES ('hites','HITES',%s)", (hites.ARCHIVE_URL,))
-        (parent_id,) = connection.execute("""
-            INSERT INTO tenders (identity_namespace,official_id,title,source_key,url)
-            VALUES (%s,%s,'Historical publication','hites',%s) RETURNING id
-        """, (f"hites:{parent_key}", parent_key[:16], hites.ARCHIVE_URL)).fetchone()
+def test_hites_archive_defers_gem_attachments_without_a_separate_retriever(official_archive, monkeypatch):
+    monkeypatch.setattr(hites_archive, "public_get", lambda *_args, **_kwargs: pytest.fail("archive file was fetched"))
     checkpoint, = hites.ADAPTER.fetch(JHAJJAR).followups
-    result = hites.ADAPTER.fetch(checkpoint)
+    with pytest.raises(FetchError) as deferred:
+        hites.ADAPTER.fetch(checkpoint)
+    assert deferred.value.error_code == hites_archive.RELATED_HOST_REVIEW
+
+
+@pytest.fixture
+def parsed_archive(official_archive, monkeypatch):
+    _, raw, bids, terms = official_archive
+    monkeypatch.setattr(hites_archive, "inspect_archive", partial(hites_archive.inspect_archive,
+                                                                retrieve_reviewed_attachment=terms.__getitem__))
+    checkpoint, = hites.ADAPTER.fetch(JHAJJAR).followups
+    return hites.ADAPTER.fetch(checkpoint), raw, bids
+
+
+def test_hites_archive_assigns_exact_bid_chronology(parsed_archive):
+    result, _, _ = parsed_archive
     assert len(result.data) == 17
     assert result.data[0]["kind"] == "historical_archive"
     lots = {lot["reference"]: lot["historical_evidence"] for lot in result.data[1:]}
@@ -161,6 +167,20 @@ def test_hites_archive_assigns_exact_bid_chronology_and_retains_bytes(official_a
     assert third["technical_amendments"] == []
     assert first["delivery"]["region"] == "haryana" and first["delivery"]["quantity"] == 1
     assert first["pdf_consignee"]["address"].endswith("New Delhi")
+
+
+def test_hites_archive_retains_original_bytes(parsed_archive, test_schema, monkeypatch, tmp_path):
+    result, raw, bids = parsed_archive
+    monkeypatch.setenv("CRITICALCARE_RUNTIME_DIR", str(tmp_path))
+    migrate()
+    parent_key = stable_hash("hites", hites_archive.PARENT_ID)
+    with scans.transaction() as connection:
+        connection.execute("INSERT INTO sources (key,name,url) VALUES ('hites','HITES',%s)", (hites.ARCHIVE_URL,))
+        (parent_id,) = connection.execute("""
+            INSERT INTO tenders (identity_namespace,official_id,title,source_key,url)
+            VALUES (%s,%s,'Historical publication','hites',%s) RETURNING id
+        """, (f"hites:{parent_key}", parent_key[:16], hites.ARCHIVE_URL)).fetchone()
+    first = result.data[1]["historical_evidence"]
     for _ in range(2):
         with scans.transaction() as connection:
             assert hites.ADAPTER.persist(connection, result).tender_ids == []

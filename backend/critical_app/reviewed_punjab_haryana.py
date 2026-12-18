@@ -1,0 +1,61 @@
+"""Original-specific historical evidence read on the official PDFs, 11 December 2026."""
+
+# IDs are the first 16 characters of each stable listing key. The hospital's
+# handwritten reference is separate from the university's public register serial.
+BINDINGS = (
+    {
+        "source": "bps-gmc", "listing_id": "2b7fa7630e7dbc1e",
+        "url": "https://bpsgmckhanpur.ac.in/rwe/documents/Doc_6b686f33a2.pdf",
+        "digest": "b4f14d385883d3c031d8b45bec5affe2dab462c73bed85cab2caa4f310d03061",
+        "reference": "Purchase/2025/8770",
+        "first_page": "Page 1 · Government Medical College Haibatpur, Jind, invitation of e-quotation",
+        "published": "22.08.2025", "original_deadline": "26.08.2025 11:00 AM",
+        "deadline_page": "Page 1 · Last Date of Submission and Closing Date",
+        "item_page": "Page 3 · Annexure 1, rows 2 and 4",
+        "lines": (("Multipara Monitor", "PATIENT_MONITORS", 2), ("Defibrillator", "DEFIBRILLATORS", 1)),
+        "delivery_page": "Page 3 · Annexure 1, FOR supply note below the item table",
+        "destination": "Sant Shiromani Shri Dhanna Bhagat Ji Government Medical College, Haibatpur, Jind, Haryana",
+        "delivery_clause": "The supply will be FOR SantShiromaniShriDhannaBhagatJi, Government Medical College, Haibatpur, Jind.",
+        "scope_note": "BPS publishes this Jind quotation. The separate fetal monitor in row 3 is excluded.",
+    },
+    {
+        "source": "bfuhs", "listing_id": "0b091ac37fb69924",
+        "url": "https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_5010.pdf",
+        "digest": "2880a9eec8517a6d6b415645a5be3f2bdf26fca4e8d9f4b28f4d95251a9a62ae",
+        "reference": "MSO/Pur/2026/13681", "first_page": "Page 1 · GGSMCH quotation and issue date",
+        "published": "03/06/2026", "original_deadline": "22/06/2026 05:00 PM",
+        "deadline_page": "Page 3 · sealed quotation receipt, handwritten date and printed 5.00 PM",
+        "delivery_page": "", "destination": "", "delivery_clause": "", "lines": (),
+        "scope_note": "Dental probes, scalers and curettes. BFUHS posted the hospital's 3 June quotation on 4 June.",
+    },
+    {
+        "source": "bfuhs", "listing_id": "b5eb272eb3eda89e",
+        "url": "https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_4953.pdf",
+        "digest": "9da94c6fe6b22ecaf1eb4c72053557a192366314b1baeee64642bae40db54e9b",
+        "reference": "MSO/Pur/2026/12087", "first_page": "Page 1 · GGSMCH quotation",
+        "published": "15/05/2026", "original_deadline": "28/05/2026 05:00 PM",
+        "deadline_page": "Page 3 · sealed quotation receipt, handwritten date and printed 5.00 PM",
+        "delivery_page": "", "destination": "", "delivery_clause": "", "lines": (),
+        "scope_note": "The purchase schedule is for dental instruments including probes and curettes.",
+    },
+    {
+        "source": "bfuhs", "listing_id": "27e771b0443a7c86",
+        "url": "https://examination.bfuhsonline.ac.in/OnlineTender/tender/2026/Tender_4895.pdf",
+        "digest": "e7b76df5b449739483a25ba02f20710a731e5902f638e76e0229f60e12eb87be",
+        "reference": "MSO/Pur/2026/9931", "first_page": "Page 1 · GGSMCH quotation",
+        "published": "27/04/2026", "original_deadline": "06/05/2026 05:00 PM",
+        "deadline_page": "Page 3 · sealed quotation receipt, handwritten date and printed 5.00 PM",
+        "delivery_page": "", "destination": "", "delivery_clause": "", "lines": (),
+        "scope_note": "The purchase schedule is for dental instruments including probes and curettes.",
+    },
+    {
+        "source": "bfuhs", "listing_id": "bd3df975bb828732",
+        "url": "https://examination.bfuhsonline.ac.in/OnlineTender/tender/2024/Tender_2490.pdf",
+        "digest": "2c194a4974038aeb2d0e65d6d40abe7e734131c1b2b17fa0a0ba3ac90a270cf9",
+        "reference": "MSO/Pur/2024/22683", "first_page": "Page 1 · GGSMCH quotation",
+        "published": "10/12/2024", "original_deadline": "17/12/2024 05:00 PM",
+        "deadline_page": "Page 2 · sealed quotation receipt, handwritten date and printed 5.00 PM",
+        "delivery_page": "", "destination": "", "delivery_clause": "", "lines": (),
+        "scope_note": "The schedule covers laboratory supplies including graduated filter tips.",
+    },
+)

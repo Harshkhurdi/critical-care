@@ -20,20 +20,19 @@ from critical_app.attachment_access import DOCUMENT_XML_LIMIT, WORD, reviewed_bu
 from critical_app.document_extract import MAX_DOCUMENT_BYTES, PDF_EXTRACTION_LOCK, equipment_category
 from critical_app.documents import document_path, keep_original
 
+from .hites import API_ORIGIN as ORIGIN, ARCHIVE_URL, ROBOTS
 from .listings import stable_hash
 from .public_http import check_robots, public_get
 from .types import FetchError, FetchedPage
 
 
 PARENT_ID = "1061"
+RELATED_HOST_REVIEW = "RELATED_HOST_REVIEW"
 PARENT_LABEL = "Bid Document"
 PARENT_TITLE = (
     "Procurement of Various Medical Equipment for Department of Onco-Anaesthesia, "
     "Pain and Palliative Medicine and on behalf of NCI-AIIMS, Jhajjar-Campus"
 )
-ORIGIN = "https://api.hllhites.com"
-ROBOTS = ORIGIN + "/robots.txt"
-ARCHIVE_URL = "https://hllhites.com/tenders/archieveTender"
 HITES_PATH = re.compile(r"data/HITES/tenders/_[0-9]{1,20}\.(pdf|zip)")
 GEM_ID = r"GEM/2023/B/[0-9]{7}"
 FILE_REFERENCE = re.compile(r"GEM_2023_B_([0-9]{7})_[^/\\]{1,140}\.pdf")
@@ -288,10 +287,12 @@ def source_member_evidence(archive, member):
     return {**member.evidence(), "archive_sha256": archive.digest}
 
 
-def inspect_archive(rows, referer):
-    """Fetch only the original HITES group and exact first-party GeM links within it."""
-    from critical_app.attachments import attachment_route, retrieve_attachment
+def inspect_archive(rows, referer, *, retrieve_reviewed_attachment=None):
+    """Read the HITES group and use a separately authorized retriever for its GeM links."""
+    from critical_app.attachments import attachment_route
 
+    if retrieve_reviewed_attachment is None:
+        raise FetchError(RELATED_HOST_REVIEW, "The historical HITES archive has GeM documents that require separate retrieval.")
     started = monotonic()
     try:
         raw = read_official_files(rows, referer)
@@ -343,7 +344,8 @@ def inspect_archive(rows, referer):
                 raise FetchError("TIMEOUT", "The HITES archive review reached its time limit.")
             bid = bids[reference]
             url = bid["buyer_terms_link"]["url"]
-            terms = Original(f"{reference.replace('/', '_')} buyer terms.docx", "docx", url, retrieve_attachment(url))
+            terms = Original(f"{reference.replace('/', '_')} buyer terms.docx", "docx", url,
+                             retrieve_reviewed_attachment(url))
             originals.append(terms)
             delivery = contractual_delivery(terms.body)
             delivery.update(terms.evidence(), quantity=lot["quantity"])
@@ -353,7 +355,7 @@ def inspect_archive(rows, referer):
                     url = link["url"]
                     if attachment_route(url).role == "product_specification":
                         specification = Original(f"{reference.replace('/', '_')} specification.pdf", "pdf", url,
-                                                 retrieve_attachment(url))
+                                                 retrieve_reviewed_attachment(url))
                         originals.append(specification)
                         specifications.append(specification.evidence())
                         if reference == "GEM/2023/B/3032607":
@@ -371,10 +373,14 @@ def inspect_archive(rows, referer):
                 outcome = "historical_cancelled"
                 deadline = None
             else:
+                if any(event["action"] == "cancelled" for event in events):
+                    raise ValueError("The lot has a deadline revision after an explicit cancellation.")
                 outcome = "historical_deadline_elapsed"
                 deadline = latest["revised_deadline"] if latest else bid["original_deadline"]
             lots.append({
                 **lot, **bid, "reference": reference, "delivery": delivery, "effective_deadline": deadline,
+                "deadline_date": datetime.fromisoformat(deadline).date().isoformat() if deadline else None,
+                "deadline_at": deadline, "legal_status": "cancelled" if not deadline else "unknown",
                 "disposition": outcome, "chronology": events, "specifications": specifications,
                 "technical_amendments": technical.get(reference, []),
                 "pre_bid_responses_by_filename": responses.get(reference, []),
@@ -385,7 +391,7 @@ def inspect_archive(rows, referer):
 
 
 def persist_archive_originals(connection, review, parent_key):
-    """Keep digest-addressed source bytes without altering historical tender facts."""
+    """Keep digest-addressed originals and legal evidence scoped to explicit publisher lots."""
     saved = {original.digest: original for original in review.originals}
     records = []
     for digest, original in sorted(saved.items()):
@@ -399,14 +405,40 @@ def persist_archive_originals(connection, review, parent_key):
             INSERT INTO document_files (digest,kind,bytes,findings)
             VALUES (%s,%s,%s,%s) ON CONFLICT (digest) DO NOTHING
         """, records)
+        namespace, official_id = f"hites:{parent_key}", parent_key[:16]
+        cursor.execute("""
+            INSERT INTO tenders (identity_namespace,official_id,title,source_key,url)
+            VALUES (%s,%s,%s,'hites',%s) ON CONFLICT (identity_namespace,official_id) DO NOTHING
+        """, (namespace, official_id, PARENT_TITLE, ARCHIVE_URL))
         parent = cursor.execute("""
             SELECT id FROM tenders WHERE source_key='hites' AND identity_namespace=%s AND official_id=%s
-        """, (f"hites:{parent_key}", parent_key[:16])).fetchone()
-        if parent:
-            cursor.executemany("""
-                INSERT INTO tender_documents (tender_id,digest,filename,source_url,provenance)
-                VALUES (%s,%s,%s,%s,'official_retrieval') ON CONFLICT DO NOTHING
-            """, [(parent[0], original.digest, original.name, original.url) for original in review.parent_originals])
+        """, (namespace, official_id)).fetchone()
+        if parent is None:
+            raise FetchError("PARSE_ERROR", "The HITES archive group could not be linked to its own publication record.")
+        parent_id, = parent
+        cursor.executemany("""
+            INSERT INTO tender_documents (tender_id,digest,filename,source_url,provenance)
+            VALUES (%s,%s,%s,%s,'official_retrieval') ON CONFLICT DO NOTHING
+        """, [(parent_id, original.digest, original.name, original.url) for original in review.parent_originals])
+        lots = []
+        for lot in review.lots:
+            latest = lot["chronology"][-1] if lot["chronology"] else None
+            original = latest["evidence"] if latest else lot["original"]
+            lots.append((parent_id, lot["reference"], lot["listed_item"], lot["deadline_date"],
+                         lot["deadline_at"], lot["legal_status"], original["url"], original["sha256"],
+                         Jsonb({"publisher_lot_number": lot["lot"], "latest_event": latest,
+                                "original": lot["original"], "chronology": lot["chronology"]})))
+        cursor.executemany("""
+            INSERT INTO tender_lots AS saved
+                (tender_id, source_key, lot_key, lot_label, deadline_date, deadline_at, legal_status,
+                 official_url, source_digest, observed_at, evidence)
+            VALUES (%s,'hites',%s,%s,%s,%s,%s,%s,%s,statement_timestamp(),%s)
+            ON CONFLICT (tender_id,source_key,lot_key) DO UPDATE SET
+                lot_label=EXCLUDED.lot_label, deadline_date=EXCLUDED.deadline_date, deadline_at=EXCLUDED.deadline_at,
+                legal_status=EXCLUDED.legal_status, official_url=EXCLUDED.official_url,
+                source_digest=EXCLUDED.source_digest, observed_at=EXCLUDED.observed_at, evidence=EXCLUDED.evidence
+            WHERE saved.observed_at <= EXCLUDED.observed_at
+        """, lots)
 
 
 def archive_observations(review, notice):

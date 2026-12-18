@@ -25,7 +25,8 @@ def test_required_sources_and_regional_scan_distinguish_registry_from_observed_w
     sources = {s["key"]: s["pages"] for s in reply.json()["scan"]["sources"] if s["pages_total"]}
     assert set(sources) == {"gem", "hp-etenders"}
     assert {p["key"].split(":")[1] for p in sources["gem"]} == {
-        "regional-bilaspur", "regional-gmc-nahan", "regional-kangra", "regional-shimla",
+        "regional-bilaspur", "regional-chamba", "regional-gmc-nahan", "regional-hamirpur",
+        "regional-kangra", "regional-kullu", "regional-mandi", "regional-shimla", "regional-sirmaur",
     }
     assert any(p["key"].startswith("closing-week:") for p in sources["hp-etenders"])
     matrix = client.get("/coverage/sources")

@@ -13,6 +13,66 @@ test("shows the persisted scan state after a browser reload", async ({ page, req
   await expect(page.getByRole("heading", { name: "Scan Monitor", exact: true })).toBeVisible();
 });
 
+test("reviews regional buyers and held checkpoints before starting the selected plan", async ({ page }) => {
+  const planKey = "a".repeat(64);
+  const checkpoint = "deep:regional-bbmb:w0:2026-12-12:2027-01-10:1";
+  const latest = { scan: null, modes: [{ key: "comprehensive", available: true, detail: "Reviewed public searches." }] };
+  await page.route("**/backend/scans/latest", (route) => route.fulfill({ json: latest }));
+  await page.route("**/backend/scans/plan?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("mode")).toBe("comprehensive");
+    return route.fulfill({ json: {
+      mode: "comprehensive", regions: params.getAll("regions"), plan_key: planKey, starting_pages: 1,
+      estimate_note: "The count covers starting checkpoints.", active_scan: null,
+      excluded: [{ key: "cppp", name: "CPPP", reason: "The route has no reviewed scope for the selected regions." }],
+      sources: [{
+        key: "gem", name: "GeM", region: null, scope: "GeM public searches.", starting_pages: 1,
+        page_scopes: [], revalidated_checkpoints: [],
+        queries: [{
+          key: "bbmb", form: "ministry", applicable_regions: ["punjab"],
+          institution: "Bhakra Beas Management Board, including BBMB Hospital Nangal", parent_organization: "Ministry of Power",
+          buyer_scope: "BHAKRA BEAS MANAGEMENT BOARD", buyer_state: null, consignee_scope: null,
+          equipment_scope: "All tracked equipment families screened from results",
+          exact_value: "BHAKRA BEAS MANAGEMENT BOARD", publication_route: "https://bidplus.gem.gov.in/advance-search",
+          search_limitations: "The buyer does not establish delivery.",
+          windows: [{ from: "2026-12-12", through: "2027-01-10", checkpoint }],
+        }],
+        holds: [{ host: "bidplus.gem.gov.in", block_code: "ROBOTS_DENIED", next_allowed: null, checkpoints: [checkpoint] }],
+        completed_checkpoints: [{
+          page_key: checkpoint, page_number: 1044, completed_at: "2026-12-12T09:00:00Z",
+          scan_id: "61f847fd-ccd1-42f6-b2e1-39977fc16bb0",
+        }],
+      }],
+    } });
+  });
+  await page.route("**/backend/scans", (route) => route.fulfill({ json: latest }));
+  await page.goto("/#scan-monitor");
+  const review = page.getByRole("button", { name: "Review Comprehensive Deep Scan" });
+  const start = page.getByRole("button", { name: "Start Comprehensive Deep Scan" });
+  const punjab = page.getByRole("checkbox", { name: "Punjab", exact: true });
+  const chandigarh = page.getByRole("checkbox", { name: "Chandigarh", exact: true });
+  await punjab.check();
+  await expect(start).toHaveCount(0);
+  await review.click();
+  await expect(start).toBeVisible();
+  await chandigarh.check();
+  await expect(start).toHaveCount(0);
+  await review.click();
+  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Scan plan preview" }) });
+  await expect(panel.getByText("Punjab, Chandigarh", { exact: true })).toBeVisible();
+  await panel.getByText(/GeM · 1 starting checkpoints · 1 held · 1 previously completed/).click();
+  await panel.getByText("BHAKRA BEAS MANAGEMENT BOARD", { exact: true }).click();
+  await expect(panel.getByText("Ministry of Power", { exact: true })).toBeVisible();
+  await expect(panel.getByText("The buyer does not establish delivery.")).toBeVisible();
+  await panel.getByText("Excluded routes (1)", { exact: true }).click();
+  await expect(panel.getByText("CPPP", { exact: true })).toBeVisible();
+  const queued = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/backend/scans"));
+  await start.click();
+  expect((await queued).postDataJSON()).toEqual({
+    mode: "comprehensive", regions: ["punjab", "chandigarh"], plan_key: planKey,
+  });
+});
+
 test("a user-started Deep Scan commits real listing checkpoints", async ({ page, request }) => {
   test.skip(process.env.CRITICALCARE_LIVE_SCAN !== "1", "Requires a public portal request. Run explicitly.");
   test.setTimeout(125_000);
@@ -36,7 +96,7 @@ test("a user-started Deep Scan commits real listing checkpoints", async ({ page,
   }, { timeout: 110_000 }).toBe(true);
   const { scan } = await (await request.get("/backend/scans/latest")).json();
   expect(scan.pages_completed).toBeGreaterThan(0);
-  expect(scan.sources.find((source: { key: string }) => source.key === "aiims-jammu").pages_total).toBeGreaterThanOrEqual(4);
+  expect(scan.sources.find((source: { key: string }) => source.key === "aiims-jammu")?.pages_total ?? 0).toBe(0);
   await expect(page.getByRole("button", { name: "Export Scan Report" })).toBeVisible();
 });
 
