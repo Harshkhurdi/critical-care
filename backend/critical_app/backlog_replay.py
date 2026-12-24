@@ -98,7 +98,6 @@ def bounded_replay(verification_limit, attachment_limit, seconds, *, original_li
         check_quiescent(conn)
         originals = auto_verify.queue_saved_originals(conn, limit=original_limit) if original_limit else {}
         manual = attachment_recovery.queue_attributable_manual(conn, limit=manual_limit) if manual_limit else 0
-        queued_ocr = queue_local_ocr_recovery(conn, limit=attachment_limit) if ocr_ready else 0
 
     attempts = {"verification": 0, "attachment": 0}
 
@@ -124,7 +123,13 @@ def bounded_replay(verification_limit, attachment_limit, seconds, *, original_li
             if remaining:
                 queued = auto_verify.reconcile_unverified_candidates(conn, limit=remaining, prioritize_closing=True)
         run_units("verification", verification_limit, partial(auto_verify.run_one_verification, public_only=True))
-    if ocr_ready:
+    # Queue local OCR after saved-original and manual replay so newly
+    # reclassified ocr_required attachments are picked up in the same pass.
+    queued_ocr = 0
+    if ocr_ready and monotonic() - started < seconds:
+        with database_engine().begin() as conn:
+            check_quiescent(conn)
+            queued_ocr = queue_local_ocr_recovery(conn, limit=attachment_limit)
         run_units("attachment", attachment_limit, partial(process_one_attachment, local_ocr_only=True))
     after = snapshot()
     fields = ("unresolved_tenders", "manual_attachments", "unverified_delivery", "unknown_deadline", "verified_active")

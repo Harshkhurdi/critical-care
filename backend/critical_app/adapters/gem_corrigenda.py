@@ -112,14 +112,35 @@ def parse_extension(value):
     return {"issued": issued, "closing": closing, "opening": opening}
 
 
-def post_action(session, url, content_type):
-    check_robots(url, gem.ROBOTS)
-    opener, headers, _, token = session
-    request = Request(url, data=urlencode({gem.CSRF_FIELD: token}).encode(), headers={
+def _validate_corrigendum_form(html):
+    if not ("bidData.b_bid_type==1" in html.replace(" ", "") and "getOtherDetails" in html
+            and "/public-bid-other-details/" in html and "/bidding/bid/viewCorrigendum/" in html
+            and "view_corrigendum_modal" in html and "details.corrigendum" in html):
+        raise FetchError("PARSE_ERROR", "GeM no longer exposes the reviewed public corrigendum actions.")
+
+
+def _action_request(headers, token, url, content_type):
+    return Request(url, data=urlencode({gem.CSRF_FIELD: token}).encode(), headers={
         **headers, "Accept": content_type, "Origin": gem.ORIGIN, "Referer": gem.LISTING,
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest",
     })
-    content = gem.request_body(opener, request, {content_type, "text/html"})
+
+
+def post_action(session, url, content_type):
+    check_robots(url, gem.ROBOTS)
+    opener, headers, _, token = session
+    request = _action_request(headers, token, url, content_type)
+    options = {}
+    if isinstance(session, gem._PublicSearchSession):
+        def refresh_search(deadline):
+            fresh_session = gem.public_search_session(deadline=deadline)
+            new_opener, new_headers, new_html, new_token = fresh_session
+            _validate_corrigendum_form(new_html)
+            session.form = fresh_session.form
+            return new_opener, _action_request(new_headers, new_token, url, content_type)
+
+        options["refresh_search"] = refresh_search
+    content = gem.request_body(opener, request, {content_type, "text/html"}, **options)
     body = content.decode("utf-8-sig")
     if has_captcha(body):
         raise FetchError("CAPTCHA_REQUIRED", "The portal requested human verification.")
@@ -130,11 +151,7 @@ def post_action(session, url, content_type):
 def check_corrigendum(session, notice):
     if notice["gem_bid_type"] != "1":
         return None
-    html = session[2]
-    if not ("bidData.b_bid_type==1" in html.replace(" ", "") and "getOtherDetails" in html
-            and "/public-bid-other-details/" in html and "/bidding/bid/viewCorrigendum/" in html
-            and "view_corrigendum_modal" in html and "details.corrigendum" in html):
-        raise FetchError("PARSE_ERROR", "GeM no longer exposes the reviewed public corrigendum actions.")
+    _validate_corrigendum_form(session[2])
     bid_id = gem.decimal(notice["gem_bid_id"])
     details_url = DETAILS + bid_id
     body, digest = post_action(session, details_url, "application/json")

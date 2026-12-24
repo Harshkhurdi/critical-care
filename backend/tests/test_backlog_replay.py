@@ -159,3 +159,44 @@ def test_bounded_replay_runs_saved_first_and_shares_public_budget(monkeypatch):
     assert result["unresolved_delta_by_reason"] == {"stale_status": -1, "ocr_required": 1}
     assert calls[2:] == [{"public_only": True}] * 3 + [{"local_ocr_only": True}] * 2
     assert result["worker_invocations"] == {"original": 1, "manual": 1, "verification": 3, "attachment": 2}
+
+
+def test_bounded_replay_queues_local_ocr_after_original_and_manual_replay(monkeypatch):
+    counts = {field: 0 for field in ("unresolved_tenders", "manual_attachments", "unverified_delivery",
+                                     "unknown_deadline", "verified_active")}
+    events = []
+    monkeypatch.setattr(backlog_replay, "snapshot", lambda: counts)
+    monkeypatch.setattr(backlog_replay, "database_engine", lambda: SimpleNamespace(begin=lambda: nullcontext("conn")))
+    monkeypatch.setattr(backlog_replay, "check_quiescent", lambda conn: None)
+    monkeypatch.setattr(backlog_replay, "monotonic", lambda: 0)
+    monkeypatch.setattr(attachment_recovery, "local_ocr_recovery_ready", lambda: True)
+    monkeypatch.setattr(auto_verify, "queue_saved_originals", lambda conn, limit: {"queued": 1})
+    monkeypatch.setattr(attachment_recovery, "queue_attributable_manual", lambda conn, limit: 1)
+
+    def queue_ocr(conn, limit):
+        events.append("queue_ocr")
+        return 2
+
+    def run_verify(**flags):
+        events.append(("verify", flags))
+        return True
+
+    def run_attachment(**flags):
+        events.append(("attachment", flags))
+        return True
+
+    monkeypatch.setattr(attachments, "queue_local_ocr_recovery", queue_ocr)
+    monkeypatch.setattr(auto_verify, "run_one_verification", run_verify)
+    monkeypatch.setattr(attachments, "process_one_attachment", run_attachment)
+
+    result = backlog_replay.bounded_replay(0, 2, 60, original_limit=1, manual_limit=1)
+
+    assert events == [
+        ("verify", {"saved_only": True}),
+        ("attachment", {"local_manual_only": True}),
+        "queue_ocr",
+        ("attachment", {"local_ocr_only": True}),
+        ("attachment", {"local_ocr_only": True}),
+    ]
+    assert result["queued_local_ocr"] == 2
+    assert result["worker_invocations"] == {"original": 1, "manual": 1, "verification": 0, "attachment": 2}

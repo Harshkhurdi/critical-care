@@ -277,3 +277,76 @@ def test_publisher_pause_and_legal_hold_stop_before_followup(transport, status, 
         gem.post_search(gem.build_opener(gem.HTTPSHandler()), {}, "token", gem.ADVANCED, gem.ADVANCED_SEARCH, {})
     assert (caught.value.error_code, caught.value.retry_after_seconds) == (expected, 90)
     assert len(calls) == 1 and not pauses
+
+
+def test_corrigendum_post_resets_session_on_disconnect_and_revalidates_form(monkeypatch, transport):
+    from critical_app.adapters import gem_corrigenda
+
+    monkeypatch.setattr(gem_corrigenda, "check_robots", lambda *_: None)
+    corrigendum_markers = (
+        "if(bidData.b_bid_type==1) getOtherDetails(id); "
+        "/public-bid-other-details/ /bidding/bid/viewCorrigendum/ "
+        "if(details.corrigendum) view_corrigendum_modal(id);"
+    )
+    attempts = 0
+
+    def publisher(request):
+        nonlocal attempts
+        if request.get_method() == "GET":
+            token = chr(ord("a") + attempts) * 32
+            html = form(token) + f"<script>{corrigendum_markers}</script>"
+            return response(request, html.encode(), headers={"Set-Cookie": f"session={token}; Path=/; Secure"})
+        attempts += 1
+        if attempts == 1:
+            raise URLError(RemoteDisconnected("No response"))
+        return response(
+            request,
+            b'{"status":1,"code":200,"response":{"corrigendum":false,"representation":false}}',
+            content_type="application/json",
+        )
+
+    calls, pauses = transport(publisher)
+    session = gem.public_search_session()
+    details_url = gem_corrigenda.DETAILS + "10256127"
+
+    body, _ = gem_corrigenda.post_action(session, details_url, "application/json")
+
+    assert json.loads(body)["response"]["corrigendum"] is False
+    assert [req.get_method() for _, req in calls] == ["GET", "POST", "GET", "POST"]
+    assert [req.full_url for _, req in calls] == [gem.LISTING, details_url] * 2
+    assert pauses == [public_http.GEM_DISCONNECT_BACKOFF[0]]
+    assert calls[1][1].get_header("Connection") == "close"
+    assert calls[3][1].get_header("Connection") == "close"
+    assert parse_qs(calls[1][1].data.decode())[gem.CSRF_FIELD] == ["a" * 32]
+    assert parse_qs(calls[3][1].data.decode())[gem.CSRF_FIELD] == ["b" * 32]
+    assert session[3] == "b" * 32
+
+
+def test_corrigendum_reset_stops_when_refreshed_form_loses_markers(monkeypatch, transport):
+    from critical_app.adapters import gem_corrigenda
+
+    monkeypatch.setattr(gem_corrigenda, "check_robots", lambda *_: None)
+    corrigendum_markers = (
+        "if(bidData.b_bid_type==1) getOtherDetails(id); "
+        "/public-bid-other-details/ /bidding/bid/viewCorrigendum/ "
+        "if(details.corrigendum) view_corrigendum_modal(id);"
+    )
+    gets = 0
+
+    def publisher(request):
+        nonlocal gets
+        if request.get_method() == "GET":
+            gets += 1
+            token = chr(ord("a") + gets - 1) * 32
+            suffix = f"<script>{corrigendum_markers}</script>" if gets == 1 else ""
+            return response(request, (form(token) + suffix).encode())
+        raise RemoteDisconnected("No response")
+
+    calls, _ = transport(publisher)
+    session = gem.public_search_session()
+
+    with pytest.raises(FetchError) as error:
+        gem_corrigenda.post_action(session, gem_corrigenda.DETAILS + "10256127", "application/json")
+
+    assert error.value.error_code == "PARSE_ERROR"
+    assert [req.get_method() for _, req in calls] == ["GET", "POST", "GET"]

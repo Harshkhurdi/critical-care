@@ -300,19 +300,29 @@ def check_search_controls(html, mode):
         raise FetchError("PARSE_ERROR", "GeM changed its public exact search or status filter.")
 
 
+RETRYABLE_POST_PREFIXES = (
+    f"{ORIGIN}/public-bid-other-details/",
+    f"{ORIGIN}/bidding/bid/viewCorrigendum/",
+)
+
+
 @measure("source_request")
 def request_body(opener, request: Request, allowed_types: set[str], *, empty_404=None,
                  deadline=None, refresh_search=None) -> bytes:
     method = request.get_method()
-    # This POST implements the public read-only search form. Other POST routes
+    # These POST routes are reviewed read-only public lookups. Other POST routes
     # get one attempt, even when their request bytes could be sent again.
-    search = method == "POST" and request.full_url == SEARCH and isinstance(request.data, bytes)
+    retryable_post = (
+        method == "POST"
+        and isinstance(request.data, bytes)
+        and (request.full_url == SEARCH or request.full_url.startswith(RETRYABLE_POST_PREFIXES))
+    )
     delays = ()
-    if search and refresh_search is not None:
+    if retryable_post and refresh_search is not None:
         delays = public_http.GEM_DISCONNECT_BACKOFF
     elif method == "GET" and deadline is None:
         delays = public_http.DISCONNECT_BACKOFF
-    if search:
+    if retryable_post:
         request.add_header("Connection", "close")
     if deadline is None:
         deadline = monotonic() + RESPONSE_TIMEOUT
@@ -351,9 +361,9 @@ def request_body(opener, request: Request, allowed_types: set[str], *, empty_404
                                      retry_after_seconds=delay) from None
                 raise FetchError("HTTP_ERROR", "GeM returned an HTTP error.", http_status=status, retry_after_seconds=delay) from None
         except (URLError, OSError, HTTPException) as error:
-            if ((not search or not response_started)
-                    and public_http.wait_for_disconnect_retry(error, attempt, delays, deadline, jitter=search)):
-                if search:
+            if ((not retryable_post or not response_started)
+                    and public_http.wait_for_disconnect_retry(error, attempt, delays, deadline, jitter=retryable_post)):
+                if retryable_post:
                     opener, request = refresh_search(deadline)
                     request.add_header("Connection", "close")
                 continue
