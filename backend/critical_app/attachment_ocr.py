@@ -1,6 +1,7 @@
 """Page checkpoints for recovering text from protected attachment PDFs."""
 
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from itertools import islice
 from math import ceil
 import os
@@ -27,6 +28,9 @@ from critical_app.processing_metrics import measure
 ARCHIVED_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-1"
 PREVIOUS_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-2"
 OCR_RECOVERY_VERSION = "attachment-pdf-ocr-3"
+BILINGUAL_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-bilingual-1"
+OCR_CHECKPOINT_VERSIONS = (ARCHIVED_OCR_RECOVERY_VERSION, PREVIOUS_OCR_RECOVERY_VERSION,
+                           OCR_RECOVERY_VERSION, BILINGUAL_OCR_RECOVERY_VERSION)
 LEGACY_LAYOUTS = {"official-layout-8", "official-layout-9", "official-layout-10", "official-layout-11"}
 READ_PAGE_STATUSES = {"blank", "native_text", "ocr", "previous_ocr"}
 PAGE_TEXT_LIMIT = 16_000
@@ -45,10 +49,11 @@ PROCUREMENT_WORDS = re.compile(
     r"\b(?:bid|boq|buyer|consignee|delivery|financial|item|number|procurement|quantity|tender|technical|warranty)\b",
     re.I,
 )
+DEVANAGARI_MARKS = re.compile(r"[ऄ-हक़-ॡ]([\u0900-\u0903\u093a-\u094f\u0951-\u0957\u0962-\u0963]+)")
 
 
-def local_language_data():
-    """Find one installed training-data directory, without contacting a service."""
+def local_language_data() -> tuple[str | None, tuple[str, ...]]:
+    """Select installed language files that can be opened by one OCR invocation."""
     runtime = Path(os.environ.get("CRITICALCARE_RUNTIME_DIR") or Path(__file__).resolve().parents[2] / ".runtime")
     folders = (
         os.environ.get("TESSDATA_PREFIX"),
@@ -56,22 +61,59 @@ def local_language_data():
         "/opt/homebrew/share/tessdata",
         "/usr/local/share/tessdata",
     )
-    for folder in folders:
-        if folder:
-            path = Path(folder)
-            languages = tuple(
-                name for name in ("eng", "hin")
-                if (path / f"{name}.traineddata").is_file() and (path / f"{name}.traineddata").stat().st_size > 0
-            )
-            if languages:
-                return str(path.resolve()), languages
-    return None, ()
+    hindi_only = (None, ())
+    for folder in filter(None, folders):
+        path = Path(folder)
+        languages = []
+        for name in ("eng", "hin"):
+            data = path / f"{name}.traineddata"
+            try:
+                if data.is_file() and data.stat().st_size:
+                    with data.open("rb") as stream:
+                        if stream.read(1):
+                            languages.append(name)
+            except OSError:
+                continue
+        if "eng" in languages:
+            return str(path), tuple(languages)
+        if languages and hindi_only[0] is None:
+            hindi_only = (str(path), tuple(languages))
+    return hindi_only
+
+
+@lru_cache(maxsize=4)
+def _ocr_models_load(path, model_versions):
+    # Verify each model separately. Tesseract can start a combined session
+    # when just one of the requested models loads.
+    try:
+        with PDF_EXTRACTION_LOCK:
+            probe = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 64, 64), False)
+            probe.clear_with(255)
+            for language, _ in model_versions:
+                probe.pdfocr_tobytes(language=language, tessdata=path)
+    except (RuntimeError, ValueError, pymupdf.mupdf.FzErrorLibrary):
+        return False
+    return True
+
+
+def bilingual_ocr_ready():
+    path, languages = local_language_data()
+    if path is None or languages != ("eng", "hin"):
+        return False
+    try:
+        stats = [(Path(path) / f"{name}.traineddata").stat() for name in languages]
+    except OSError:
+        return False
+    versions = tuple((name, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+                     for name, stat in zip(languages, stats))
+    return _ocr_models_load(path, versions)
 
 
 def text_is_readable(value, *, minimum=20):
     letters = sum(character.isalpha() or character.isdecimal() for character in value)
     visible = sum(not character.isspace() for character in value)
-    return len(value.strip()) >= minimum and letters >= 10 and letters >= visible * 0.55
+    marks = sum(len(match[1]) for match in DEVANAGARI_MARKS.finditer(value))
+    return len(value.strip()) >= minimum and letters >= 10 and letters + marks >= visible * 0.55
 
 
 def earlier_ocr_pages(previous):
@@ -275,7 +317,7 @@ def recover_page(page, index, prior_ocr, language_path, languages, ocr_allowed, 
             **record, "status": "unread", "reason": reason,
             "text": value[:PAGE_TEXT_LIMIT], "extracted_characters": len(value.strip()),
         }
-    except (RuntimeError, ValueError, OverflowError) as exc:
+    except (RuntimeError, ValueError, OverflowError, pymupdf.mupdf.FzErrorLibrary) as exc:
         return {**record, "status": "unread", "reason": "local_pdf_extraction_error", "error_type": type(exc).__name__}
 
 
@@ -305,7 +347,7 @@ def summarize_text(pages):
     }
 
 
-def recovered_findings(previous, records, *, needs_ocr):
+def recovered_findings(previous, records, *, needs_ocr, recovery_version):
     findings = {
         "items": [], "fields": {}, "field_excerpts": {}, "destinations": [],
         "parser_version": PARSER_VERSION, **previous,
@@ -313,7 +355,11 @@ def recovered_findings(previous, records, *, needs_ocr):
     ocr_records = [record for record in records if record["status"] == "ocr"]
     native_records = [record for record in records if record["status"] == "native_text"]
     if ocr_records:
-        findings["ocr_review"] = summarize_text(ocr_records)
+        review = summarize_text(ocr_records)
+        if (recovery_version == BILINGUAL_OCR_RECOVERY_VERSION
+                and (earlier_review := previous.get("ocr_review")) and earlier_review != review):
+            findings.setdefault("prior_ocr_review", earlier_review)
+        findings["ocr_review"] = review
     if native_records and not previous:
         findings.update(summarize_text(native_records))
     notes = [note for note in findings.get("notes", []) if note != UNREAD_PAGE_NOTE and not OLD_OCR_NOTE.fullmatch(note)]
@@ -322,7 +368,7 @@ def recovered_findings(previous, records, *, needs_ocr):
     if needs_ocr:
         notes.append(UNREAD_PAGE_NOTE)
     findings["notes"] = list(dict.fromkeys(notes))
-    findings["ocr_recovery_version"] = OCR_RECOVERY_VERSION
+    findings["ocr_recovery_version"] = recovery_version
     return findings
 
 
@@ -335,6 +381,7 @@ def recover_attachment_pdf(
     save_checkpoint: Callable[[dict], None] | None = None,
     ocr_budget: int = 8,
     allow_ocr: bool = True,
+    require_bilingual: bool = False,
 ):
     """Read missing pages and return bounded findings for the same PDF digest.
 
@@ -347,10 +394,13 @@ def recover_attachment_pdf(
         raise ValueError(f"Choose an OCR page budget from 0 to {MAX_PAGES}.")
 
     previous = previous_findings or {}
-    prior_ocr = earlier_ocr_pages(previous)
+    prior_ocr = set() if require_bilingual else earlier_ocr_pages(previous)
     cached = checkpoints or {}
     legacy = previous_checkpoints or {}
     language_path, languages = local_language_data()
+    recovery_version = BILINGUAL_OCR_RECOVERY_VERSION if require_bilingual else OCR_RECOVERY_VERSION
+    if require_bilingual and not bilingual_ocr_ready():
+        language_path, languages = None, ()
     start = monotonic()
     records = []
     attempted = 0
@@ -368,7 +418,8 @@ def recover_attachment_pdf(
                 # The operator may have installed the local language pack since
                 # the last attempt. Successful page checkpoints are immutable.
                 record = None
-            if not record and previous_page and previous_page["status"] in READ_PAGE_STATUSES:
+            if (not record and previous_page and previous_page["status"] in READ_PAGE_STATUSES
+                    and not (require_bilingual and previous_page["status"] == "previous_ocr")):
                 record = previous_page
             if not record:
                 allowed = allow_ocr and attempted < ocr_budget and monotonic() - start < MAX_OCR_SECONDS
@@ -384,7 +435,7 @@ def recover_attachment_pdf(
     complete = all(record["status"] != "deferred" for record in records)
     needs_ocr = page_count > MAX_PAGES or any(record["status"] in {"unread", "deferred"} for record in records)
     return {
-        "findings": recovered_findings(previous, records, needs_ocr=needs_ocr),
+        "findings": recovered_findings(previous, records, needs_ocr=needs_ocr, recovery_version=recovery_version),
         "pages": records, "complete": complete, "needs_ocr": needs_ocr,
         "page_count": page_count, "page_limit": MAX_PAGES,
         "embedded_files": embedded_files, "repaired_pdf": repaired,

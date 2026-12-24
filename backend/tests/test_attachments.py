@@ -156,27 +156,54 @@ def test_audit_inventory_provenance_and_durable_fenced_recovery(attachment_seed,
 def test_attachment_backoff_and_captcha_disposition(attachment_seed, client, monkeypatch):
     assert client.post("/attachments/actions", json={"action": "inventory"}).status_code == 200
     assert client.post("/attachments/actions", json={"action": "process"}).status_code == 200
+    calls = []
 
-    def rate_limit(_):
+    def rate_limit(url):
+        calls.append(url)
         raise FetchError("RATE_LIMITED", "Pause requested.", http_status=429, retry_after_seconds=120)
 
     monkeypatch.setattr(linked, "retrieve_attachment", rate_limit)
     assert linked.process_one_attachment()
     assert client.post("/attachments/actions", json={"action": "retry_failed"}).json()["queued"] == 0
+    assert linked.process_one_attachment() is False
+    assert calls == [BOQ]
 
     with database_engine().begin() as conn:
         conn.execute(text("UPDATE attachment_inspections SET retry_at=now()-interval '1 second' WHERE state='failed'"))
-        conn.execute(text("UPDATE scan_hosts SET next_allowed=NULL"))
+        conn.execute(text("UPDATE scan_hosts SET next_allowed=now()-interval '1 second'"))
     assert client.post("/attachments/actions", json={"action": "retry_failed"}).json()["queued"] == 1
 
-    def captcha(_):
-        raise FetchError("CAPTCHA_REQUIRED", "Explicit CAPTCHA controls.", http_status=403)
+    def retrieve(url):
+        calls.append(url)
+        if url == BOQ:
+            raise FetchError("CAPTCHA_REQUIRED", "Explicit CAPTCHA controls.", http_status=403)
+        assert url == BOQ2
+        return CONTENTS
 
-    monkeypatch.setattr(linked, "retrieve_attachment", captcha)
+    monkeypatch.setattr(linked, "retrieve_attachment", retrieve)
     assert linked.process_one_attachment()
-    assert linked.process_one_attachment() is False
-    summary = client.get("/attachments").json()["summary"]
-    assert summary["captcha"] == 2 and summary["blocked"] == 2
+    snapshot = client.get("/attachments").json()
+    assert snapshot["summary"]["captcha"] == snapshot["summary"]["blocked"] == snapshot["summary"]["queued"] == 1
+    by_url = {row["url"]: row for row in snapshot["items"]}
+    assert by_url[BOQ]["state"] == "blocked"
+    assert by_url[BOQ]["outcome"] == "requires_captcha_assistance"
+    assert by_url[BOQ2]["state"] == "queued" and by_url[BOQ2]["attempts"] == 0
+    with database_engine().begin() as conn:
+        assert conn.execute(text("""
+            SELECT host,source_key,page_key,url,method,block_code FROM portal_listing_holds
+            WHERE cleared_at IS NULL AND cooldown_until>clock_timestamp()
+        """)).all() == [("mkp.gem.gov.in", "attachment", "attachment", BOQ, "GET", "CAPTCHA_REQUIRED")]
+        assert conn.execute(text("""
+            SELECT h.block_code,h.lease_token,h.lease_until,h.next_allowed>r.last_seen_at
+            FROM scan_hosts h JOIN portal_listing_holds r USING(host)
+        """)).one() == (None, None, None, True)
+        conn.execute(text("UPDATE scan_hosts SET next_allowed=now()-interval '1 second'"))
+
+    assert linked.process_one_attachment()
+    assert calls == [BOQ, BOQ, BOQ2]
+    by_url = {row["url"]: row for row in client.get("/attachments").json()["items"]}
+    assert by_url[BOQ]["state"] == "blocked"
+    assert by_url[BOQ2]["retrieval_state"] == "downloaded"
     assert client.post("/attachments/actions", json={"action": "retry_failed"}).json()["queued"] == 0
 
 

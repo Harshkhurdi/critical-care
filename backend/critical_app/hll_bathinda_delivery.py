@@ -8,6 +8,7 @@ import re
 import pymupdf
 
 from critical_app.delivery_geography import classify_delivery
+from critical_app.document_extract import PDF_EXTRACTION_LOCK
 
 REFERENCE = "GEM/2025/B/6731967"
 ORIGINAL_URL = "https://www.lifecarehll.com/file/download/reference/604541b9b9f266538ed001ea49fcc956hYOGfX8"
@@ -56,7 +57,7 @@ def hll_bathinda_delivery(findings, *, reference, original_digest, specification
         or specifications != DELIVERY_DOCUMENTS or not atc_blob or sha256(atc_blob).hexdigest() != ATC_DIGEST
     ):
         return None
-    with pymupdf.open(stream=atc_blob, filetype="pdf") as original:
+    with PDF_EXTRACTION_LOCK, pymupdf.open(stream=atc_blob, filetype="pdf") as original:
         if len(original) < 61:
             return None
         contract_address = section_p_consignee(original[60].get_text())

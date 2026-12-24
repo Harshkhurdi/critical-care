@@ -4,7 +4,60 @@ import pymupdf
 import pytest
 
 from critical_app.delivery_geography import classify_delivery
-from critical_app.document_extract import GeMDeliveryContext, bind_gem_delivery_items, equipment_category, extract_document
+from critical_app.document_extract import (
+    GeMDeliveryContext, bind_gem_delivery_items, equipment_category, extract_document, extract_sections,
+)
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("Bid End Date: 3-12-2026", "3-12-2026"),
+    ("Tender Submission Due Date 17 December 2026, 15:00 hrs IST", "17-12-2026 15:00"),
+    ("Last Date and Time for Receipt of e-Bids: 17-Dec-2026 at 9.30 a.m.", "17-12-2026 9:30 AM"),
+    ("बोली जमा करने की अंतिम तिथि और समय: १७/१२/२०२६ १५:००", "17/12/2026 15:00"),
+    ("Date of Sale: 17 December 2026, 15:00 IST", None),
+    ("Payment Due Date: 17 December 2026, 15:00 IST", None),
+    ("Closing Date: 31 February 2026, 15:00 IST", None),
+    ("Submission Deadline: 17 December 2026, 15:00 UTC", None),
+    ("Submission Deadline: 17 December 2026 or 23 December 2026", None),
+])
+def test_submission_date_requires_an_explicit_label_and_valid_single_date(line, expected):
+    findings = extract_sections([("Page 2", line)], [])
+    if expected is None:
+        assert "submission_deadline" not in findings["fields"]
+    else:
+        assert findings["fields"]["submission_deadline"] == {"value": expected, "location": "Page 2"}
+        assert findings["field_excerpts"]["submission_deadline"].split(": ", 1)[1] in line
+
+
+def test_named_revised_deadline_does_not_replace_original_date():
+    result = extract_sections([("Page 1", "Submission Deadline: 17 Dec 2026\n"
+                                          "Bid Submission deadline extended up to 19 Dec 2026, 14:00 IST")], [])
+    assert result["document_role"] == "corrigendum"
+    assert result["fields"]["submission_deadline"]["value"] == "17-12-2026"
+    assert result["fields"]["revised_deadline"]["value"] == "19-12-2026 14:00"
+
+
+@pytest.mark.parametrize("label", ["Address for Delivery", "Delivery Site Address", "Consignee’s Address", "परेषिती का पता"])
+def test_explicit_consignee_address_uses_contiguous_delivery_fields(label):
+    text = f"Buyer Name: Buyer in Delhi\nItem Description: Syringe Pump\n{label}: Central Stores\n" \
+        "Delivery District Name: Shimla\nDelivery State Name: Himachal Pradesh\nPIN Code: 171001"
+    result = extract_sections([("Page 2", text)], [])
+    destination, = result["destinations"]
+    assert destination["location"] == "Page 2"
+    assert destination["address"] == "Central Stores"
+    assert destination["geography"]["region_key"] == "himachal-pradesh"
+    assert destination["reported_pin"] == "171001"
+    assert destination["item_description"] == "Syringe Pump"
+
+
+def test_billing_address_and_separated_buyer_details_do_not_supply_delivery_geography():
+    result = extract_sections([("Page 2", "Billing Address: Stores in Shimla, Himachal Pradesh 171001\n"
+                                          "Buyer Name: Buyer in Delhi\nItem Description: Syringe Pump\n"
+                                          "Address for Delivery: Central Stores\nPeriod: 14 days\nState Name: Punjab")], [])
+    destination, = result["destinations"]
+    assert destination["address"] == "Central Stores"
+    assert destination["geography"]["status"] == "unknown"
+    assert "reported_state" not in destination
 
 
 @pytest.mark.parametrize(("address", "office", "status", "region"), [

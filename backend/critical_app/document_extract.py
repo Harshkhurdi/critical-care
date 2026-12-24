@@ -23,7 +23,7 @@ from critical_app.reverse_auction import extract_reverse_auction
 
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 DOCUMENT_TYPES = {"pdf", "html", "htm", "csv", "xlsx", "xls"}
-PARSER_VERSION = "official-layout-14"
+PARSER_VERSION = "official-layout-16"
 MAX_TEXT = 160_000
 MAX_ROWS = 2_000
 MAX_WORKSHEETS = 12
@@ -572,14 +572,17 @@ LABELS = {
     "department": r"Department Name|Name of (?:the )?Department",
     "bid_reference": r"(?:GeM )?Bid (?:Number|No\.?)|Tender (?:ID|No\.?|Reference(?: No\.?)?)|Quotation No\.?",
     "publication_date": r"Dated|Date of Publication|Publication Date",
-    "consignee": r"Consignee Address|Delivery Location|Delivery Address|Place of Delivery|Address of (?:the )?Consignee",
+    "consignee": (r"Consignee(?:['’]s)? Address|Delivery Location|Delivery(?: Site)? Address|Place of Delivery|"
+                  r"Address (?:of (?:the )?Consignee|for Delivery)|परेषिती का पता|डिलीवरी का पता"),
     "consignee_name": r"Consignee Name|Name of (?:the )?Consignee",
     "bid_opening": r"Bid Opening Date/Time|Bid Opening Date",
     "submission_start": r"Bid Start Date\s*/\s*Time|Bid Submission Start Date(?:\s*/\s*Time)?|Submission Start Date(?:\s*/\s*Time)?",
-    "submission_deadline": (r"Bid End Date\s*/\s*Time|Bid Submission (?:End|Closing) Date(?:\s*/\s*Time)?|"
-                            r"Last Date(?: and Time)? (?:for|of) (?:online )?(?:Bid )?(?:Submission|Receipt)"
-                            r"(?: of (?:the )?(?:sealed )?(?:bids?|tenders?|quotations?))?|"
-                            r"(?:Tender |Bid )?Closing Date(?: and Time)?|Submission Deadline"),
+    "submission_deadline": (r"Bid End Date(?:\s*/\s*Time)?|(?:Bid |Tender )?Submission (?:End|Closing) Date(?:\s*/\s*Time| and Time)?|"
+                            r"Last Date(?: and Time)? (?:for|of) (?:online )?(?:(?:e-)?Bid |Tender )?(?:Submission|Receipt)"
+                            r"(?: of (?:the )?(?:sealed )?(?:(?:e-)?bids?|tenders?|quotations?))?|"
+                            r"(?:Tender |Bid )?Closing Date(?: and Time)?|Submission Deadline|"
+                            r"(?:Bid|Tender) Submission Due Date(?: and Time)?|"
+                            r"बोली (?:जमा करने|प्रस्तुत करने) की अंतिम (?:तिथि|तारीख)(?: और समय)?"),
     "revised_deadline": (r"(?:Revised|Extended|New) (?:Bid End Date\s*/\s*Time|Submission Deadline|"
                          r"Bid Submission End Date(?:\s*/\s*Time)?|Closing Date|Last Date for (?:Bid )?Submission)|"
                          r"Bid (?:is )?extended (?:up )?to|Bid Submission (?:date|deadline) (?:is )?extended (?:up )?to"),
@@ -596,6 +599,17 @@ DATE_FIELDS = {
     "publication_date", "submission_start", "submission_deadline", "bid_opening", "amendment_date",
     "revised_deadline", "revised_opening",
 }
+INLINE_DEADLINES = {
+    key: re.compile(r"(" + LABELS[key] + r")\s+(\d.+)", re.I)
+    for key in ("submission_deadline", "revised_deadline")
+}
+DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+MONTH_ABBREVIATIONS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+NAMED_DATE = re.compile(
+    r"(\d{1,2})[ -]((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?))[,]?[ -](\d{4})(?=$|[ ,])",
+    re.I,
+)
 DATE_VALUE = re.compile(
     r"(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?",
     re.I,
@@ -619,10 +633,15 @@ def normalized_cell(value):
     return " ".join(clean_line(" ".join((value or "").splitlines())).split())
 
 
-def printed_date(value):
+def _printed_date_parts(value):
     """Recognize explicit Indian dates and clocks without inventing a missing time."""
-    value = re.sub(r"\s+(?:at|up ?to|by)\s+", " ", value.strip(), flags=re.I)
-    value = re.sub(r"\s+(?:IST|hrs\.?)$", "", value, flags=re.I)
+    value = normalized_cell(value).translate(DEVANAGARI_DIGITS)
+    if named := NAMED_DATE.match(value):
+        month = MONTH_ABBREVIATIONS.index(named[2][:3].casefold()) + 1
+        value = f"{named[1]}-{month:02d}-{named[3]}" + value[named.end():].lstrip(",")
+    value = re.sub(r"[,]?\s+(?:at|up ?to|by)\s+", " ", value, flags=re.I)
+    value = re.sub(r",\s+(?=\d{1,2}:)", " ", value)
+    value = re.sub(r"(?:\s+(?:IST|hrs\.?))+$", "", value, flags=re.I)
     value = re.sub(r"(\d{1,2})[.](\d{2})(?=\s*[ap]\.?m\.?$)", r"\1:\2", value, flags=re.I)
     value = re.sub(r"(\d:\d{2})\s*([ap])\.?m\.?$", r"\1 \2M", value, flags=re.I)
     value = re.sub(r" 12:00 noon$", " 12:00", value, flags=re.I)
@@ -630,19 +649,26 @@ def printed_date(value):
         return None
     raw_day, _, clock = value.partition(" ")
     separator = re.search(r"\D", raw_day)[0]
-    date_format = "%Y-%m-%d" if raw_day[4:5] == "-" else separator.join(("%d", "%m", "%Y"))
+    date_format = "%Y-%m-%d" if re.match(r"\d{4}-", raw_day) else separator.join(("%d", "%m", "%Y"))
     suffix = ""
     if clock:
-        suffix = (" %I:%M" if " " in clock else " %H:%M") + (":%S" if clock.count(":") == 2 else "")
-        if " " in clock:
+        meridiem = clock[-2:].casefold() in {"am", "pm"}
+        suffix = (" %I:%M" if meridiem else " %H:%M") + (":%S" if clock.count(":") == 2 else "")
+        if meridiem:
+            value = value[:-2].rstrip() + " " + value[-2:].upper()
             suffix += " %p"
     try:
         parsed = datetime.strptime(value, date_format + suffix)
     except ValueError:
         return None
     if suffix == " %I:%M:%S %p":
-        return parsed.strftime(date_format + " %H:%M:%S")
-    return value
+        value = parsed.strftime(date_format + " %H:%M:%S")
+    return value, parsed.date(), parsed.time() if clock else None
+
+
+def printed_date(value):
+    parts = _printed_date_parts(value)
+    return parts[0] if parts else None
 
 
 def official_value(value):
@@ -1044,7 +1070,8 @@ def consignee_rows(lines):
 
 
 CONSIGNEE_DETAILS = re.compile(
-    r"(?:(?:Consignee|Delivery) )?(City|Town|District|State|PIN(?:[ -]?Code)?|Postal Code)\s*[:：\t]\s*(.{1,100})", re.I,
+    r"(?:(?:Consignee|Delivery) )?(?:(City|Town|District|State)(?: Name)?|(PIN(?:[ -]?Code)?|Postal Code))"
+    r"\s*[:：\t]\s*(.{1,100})", re.I,
 )
 SCHEDULE_REFERENCE = re.compile(
     r"(?:NIB|TED|IFB|CFQ|Quotation|Tender) (?:Ref(?:erence)?|No)\.?\s*[:\-]?\s*"
@@ -1070,7 +1097,7 @@ def address_parts(lines):
         match = CONSIGNEE_DETAILS.fullmatch(label_text(line))
         if not match:
             break
-        label, value = match[1].casefold(), match[2].strip()
+        label, value = (match[1] or match[2]).casefold(), match[3].strip()
         if label.startswith(("pin", "postal")):
             label = "pin"
             value = re.sub(r"\s+", "", value)
@@ -1102,10 +1129,11 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
             items.append(suggestion)
 
     def record_field(key, value, location, label):
+        printed_value = value
         if key in DATE_FIELDS:
-            printed = printed_date(value)
+            printed = _printed_date_parts(value)
             if printed:
-                value = printed
+                value, day, clock = printed
             elif key == "revised_deadline":
                 notes.append("The published revised submission deadline could not be read as a date.")
                 return
@@ -1115,11 +1143,20 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
                 or (key in DATE_FIELDS and not DATE_VALUE.fullmatch(value))):
             return
         if key in fields and fields[key]["value"].casefold() != value.casefold():
+            if key in DATE_FIELDS:
+                _, previous_day, previous_clock = _printed_date_parts(fields[key]["value"])
+                if day == previous_day and (clock is None or previous_clock is None or clock == previous_clock):
+                    # A date-only label corroborates a clock on the same Indian calendar day.
+                    # Keep the printed wording and page that actually supplied the time.
+                    if previous_clock is None and clock is not None:
+                        fields[key] = {"value": value, "location": location}
+                        excerpts[key] = f"{label.split(':')[0]}: {printed_value}"
+                    return
             if key not in {"consignee", "consignee_name"}:
                 notes.append(f"Conflicting values for {key} in the same document.")
             return
         fields.setdefault(key, {"value": value, "location": location})
-        excerpts.setdefault(key, f"{label.split(':')[0]}: {value}")
+        excerpts.setdefault(key, f"{label.split(':')[0]}: {printed_value}")
 
     for section_number, (location, text) in enumerate(sections):
         lines = [clean_line(line) for line in text.splitlines() if clean_line(line)]
@@ -1168,9 +1205,6 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
         page_labels = {}
         for index, line in enumerate(lines):
             label = label_text(line)
-            if extension := re.fullmatch(r"(" + LABELS["revised_deadline"] + r")\s+(\d.+)", label, re.I):
-                record_field("revised_deadline", extension[2], location, extension[1])
-                continue
             if section_number < 5 and (identity := SCHEDULE_REFERENCE.fullmatch(normalized_cell(label))):
                 record_field("bid_reference", identity[1], location, "Tender reference")
                 if identity[2]:
@@ -1187,10 +1221,15 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
             if field and "purchase_row" not in geometry_keys and not (
                     "gem_purchase_items" in geometry_keys and GEM_PURCHASE_LABEL.fullmatch(label)):
                 record_purchase((field[1] or field[2] or following).strip(), location)
-            if re.fullmatch("Total Quantity", label, re.I) and re.fullmatch(r"[1-9]\d{0,7}", following):
-                fields.setdefault("total_quantity", {"value": following, "location": location})
+            if total := re.fullmatch(r"Total Quantity(?:\s*[:：-]?\s*([1-9][0-9]{0,7})|\s*[:：]?)", label, re.I):
+                amount = total[1] or following
+                if positive_integer(amount):
+                    record_field("total_quantity", amount, location, label)
             for key, pattern in FIELD_LABELS.items():
                 if key in geometry_keys:
+                    continue
+                if (inline := INLINE_DEADLINES.get(key)) and (matched_date := inline.fullmatch(label)):
+                    record_field(key, matched_date[2], location, matched_date[1])
                     continue
                 match = pattern.fullmatch(label)
                 if match is None:
@@ -1240,20 +1279,39 @@ def extract_sections(sections, notes, *, layout_fields=None, layout_destinations
             address = match[2].strip()
             if official_value(address):
                 destinations.append(delivery_record(address, location, delivery_days=int(match[1]), excerpt=match[0]))
-    if len(purchase_lines) == len(items) == len(destinations) == 1 and (consignee := fields.get("consignee")):
+    single_purchase = (
+        len(purchase_lines) == len(items) == 1 and not notes and not lots and not site_rows
+        and not amendment_heading and not fields.keys() & {"amendment_date", "revised_deadline", "revised_opening"}
+        and not (references.keys() - {bid_reference.upper()})
+    )
+    if (single_purchase and len(destinations) == 1
+            and not re.search(r"[,;+\n]|\b(?:package|accessories|along with|and|with)\b", purchase_lines[0], re.I)):
         destination = destinations[0]
-        if (not destination.get("item_description") and destination.get("quantity_kind") != "service_equipment"
-                and consignee["value"] == destination["address"]
-                and consignee["location"] == destination["location"] == items[0]["location"]
-                and not re.search(r"[,;+\n]|\b(?:package|accessories|along with|and|with)\b", purchase_lines[0], re.I)):
+        consignee = fields.get("consignee")
+        labelled = bool(consignee and consignee["value"] == destination["address"]
+                        and consignee["location"] == destination["location"])
+        # Count *all* published lines above, including non-qualifying goods. A unique
+        # qualifying category alone does not establish a single-purchase original.
+        unique_original = (bid_reference and destination.get("geography", {}).get("status") == "verified"
+                           and (labelled or destination.get("delivery_days") or destination.get("quantity")))
+        counts = {count for count in (items[0].get("quantity"), destination.get("quantity"),
+                  destination.get("item_declared_quantity"), positive_integer(fields.get("total_quantity", {}).get("value", "")))
+                  if count is not None}
+        if (not destination.get("item_description") and not destination.get("reported_item")
+                and destination.get("quantity_kind") != "service_equipment" and len(counts) <= 1
+                and (unique_original or labelled and destination["location"] == items[0]["location"])):
             destination["item_description"] = items[0]["description"]
+            destination["item_location"] = items[0]["location"]
+            destination["item_binding"] = "single_purchase"
     # A delivery schedule independently confirms the quantity of the only purchase category.
-    if (len(purchase_lines) == 1 and len(items) == 1 and "total_quantity" in fields
-            and destinations and len(destinations) <= 100):
+    if single_purchase and "total_quantity" in fields and destinations and len(destinations) <= 100:
         total = int(fields["total_quantity"]["value"])
         if (all(d["quantity"] is not None and d.get("quantity_kind") != "service_equipment"
+                and d.get("item_declared_quantity") in (None, total)
+                and d.get("item_description") in (None, items[0]["description"])
                 and (not d.get("reported_item") or equipment_category(d["reported_item"]) == items[0]["category"])
                 for d in destinations)
+                and items[0]["quantity"] in (None, total)
                 and sum(d["quantity"] for d in destinations) == total):
             items[0]["quantity"] = total
             for destination in destinations:

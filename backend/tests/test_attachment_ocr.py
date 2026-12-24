@@ -208,3 +208,58 @@ def test_legacy_successes_are_reused_and_current_checkpoints_take_precedence(mon
     assert result["pages"] == [older["pages"][0], current_page, older["pages"][2]]
     assert attempted == saved == []
     assert result["pages_ocr_attempted"] == 0 and not result["needs_ocr"]
+
+
+def test_bilingual_recovery_retries_unread_english_pages_and_retains_successes(monkeypatch):
+    attempted = fake_ocr(monkeypatch)
+    monkeypatch.setattr(attachment_ocr, "bilingual_ocr_ready", lambda: True)
+    original = {"items": [{"description": "Existing native finding"}], "fields": {"bid_reference": {"value": "NIT/12"}}}
+    pdf = sample_pdf("scan", "scan")
+    old = attachment_ocr.recover_attachment_pdf(pdf, ocr_budget=1)["pages"][0]
+    attempted.clear()
+    saved = []
+    result = attachment_ocr.recover_attachment_pdf(
+        pdf, previous_findings=original, require_bilingual=True, ocr_budget=1, save_checkpoint=saved.append,
+        previous_checkpoints={1: old, 2: {"status": "unread", "reason": "ocr_text_below_threshold",
+                                         "ocr_language": "eng", "ocr_dpi": 180}},
+    )
+    assert result["complete"] and not result["needs_ocr"]
+    assert result["pages"][0] == old
+    assert [entry["page_number"] for entry in saved] == [2]
+    assert attempted == [(2, "eng+hin")]
+    assert result["findings"]["ocr_recovery_version"] == attachment_ocr.BILINGUAL_OCR_RECOVERY_VERSION
+    assert result["findings"]["items"] == original["items"]
+    assert result["findings"]["fields"] == original["fields"]
+
+
+def test_bilingual_recovery_with_a_missing_model_stays_resumable(monkeypatch):
+    attempted = fake_ocr(monkeypatch, languages=("eng",))
+    result = attachment_ocr.recover_attachment_pdf(sample_pdf("scan"), require_bilingual=True)
+    assert result["resumable"] and result["needs_ocr"]
+    assert result["pages"][0]["reason"] == "ocr_language_data_unavailable"
+    assert attempted == []
+
+
+def test_bilingual_recovery_never_counts_a_textless_old_marker_as_readable(monkeypatch):
+    old_marker = {"page_number": 1, "status": "previous_ocr", "reason": "earlier_successful_ocr"}
+    old_review = {"fields": {"bid_reference": {"value": "GEM/2026/B/1234", "location": "Page 1"}}}
+    options = {"previous_checkpoints": {1: old_marker}, "previous_findings": {"ocr_review": old_review},
+               "require_bilingual": True}
+    attempted = fake_ocr(monkeypatch)
+    monkeypatch.setattr(attachment_ocr, "bilingual_ocr_ready", lambda: True)
+    blob = sample_pdf("scan")
+    deferred = attachment_ocr.recover_attachment_pdf(blob, ocr_budget=0, **options)
+    assert deferred["pages"][0]["status"] == "deferred" and deferred["resumable"]
+    assert deferred["findings"]["ocr_review"] == old_review
+    assert attempted == []
+
+    result = attachment_ocr.recover_attachment_pdf(blob, **options)
+    assert attempted == [(1, "eng+hin")]
+    assert result["pages"][0]["status"] == "ocr" and not result["needs_ocr"]
+    assert result["findings"]["prior_ocr_review"] == old_review
+    assert result["findings"]["ocr_review"]["fields"]["bid_reference"]["value"] == "GEM/2026/B/9876543"
+
+
+def test_hindi_vowel_marks_count_only_when_attached_to_hindi_letters():
+    assert attachment_ocr.text_is_readable("की की की की की की की की की की")
+    assert not attachment_ocr.text_is_readable("ािुेोािुेोािुेो abcdefghij")
