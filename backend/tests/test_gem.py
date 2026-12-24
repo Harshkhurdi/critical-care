@@ -199,7 +199,7 @@ def test_gem_submits_public_controls_in_one_ephemeral_session(monkeypatch, page_
     '''.encode()
     calls = []
 
-    def request(opener, request, content_types):
+    def request(opener, request, content_types, **options):
         calls.append((opener, request, content_types))
         return html if request.get_method() == "GET" else b"response"
 

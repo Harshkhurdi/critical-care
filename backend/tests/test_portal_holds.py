@@ -12,7 +12,7 @@ from critical_app.adapters import ADAPTERS, FetchError, FetchedPage
 from critical_app.adapters.hll import PAGES as HLL_PAGES
 from critical_app.database import database_engine
 from critical_app.portal_route_policy import authorized_route
-from critical_app.scans import mode_plans, read_scan, start_scan, transaction
+from critical_app.scans import ScanConflict, mode_plans, read_scan, start_scan, transaction
 from critical_app.scans_worker import claim_page, fail_page, process_one
 from critical_app.verification_recovery import eligible_stages, verification_operation
 from tests.test_foundation import client, migrate, test_schema  # noqa: F401
@@ -238,17 +238,41 @@ def test_revalidation_is_permission_gated_and_scoped_to_one_route(test_schema, c
     assert response.status_code == 200, response.text
     assert response.json()["validated"] is True
     assert calls == [page]
-    assert client.post(path, json=request).status_code == 409
     with transaction() as conn:
+        # The ten-minute review limit must still apply after the shorter host pacing delay.
         conn.execute("UPDATE scan_hosts SET next_allowed=NULL WHERE host=%s", (host,))
         assert conn.execute("SELECT block_code FROM scan_hosts WHERE host=%s", (host,)).fetchone() == ("ACCESS_DENIED",)
         assert authorized_route(conn, host=host, source_key=adapter.source, page_key=page.key, url=page.url)
         assert not authorized_route(conn, host=host, source_key=other.source, page_key=sibling.key, url=sibling.url)
         state = {s["key"]: s for s in read_scan(conn, run)["scan"]["sources"]}
         assert state[adapter.source]["can_retry"] and not state[other.source]["can_retry"]
+    repeat = client.post(path, json=request)
+    assert repeat.status_code == 409 and "recent portal revalidation" in repeat.json()["detail"]
+    assert calls == [page]
     report = client.get("/portal-holds")
     assert report.status_code == 200, report.text
     assert sum(route["allowed"] for route in report.json()["holds"][0]["routes"]) == 1
+    scopes = {(r["source_key"], r["page_key"]): r for r in report.json()["nic_routes"]}
+    assert scopes[(adapter.source, page.key)]["hold_reason"] is None
+    assert scopes[(other.source, sibling.key)]["hold_reason"] == "ACCESS_DENIED"
+    assert scopes[("jk-etenders", "latest-home")]["method"] == "POST"
+
+
+def test_revalidation_cannot_bypass_an_independent_listing_hold(test_schema, client, monkeypatch):
+    migrate()
+    host, adapter, page, _, _, _, request = held_portal()
+    monkeypatch.setattr(adapter, "fetch", lambda spec: pytest.fail("A held listing must not be fetched."))
+    with transaction() as conn:
+        conn.execute("""
+            INSERT INTO portal_listing_holds(host,source_key,page_key,url,method,block_code,cooldown_until)
+            VALUES (%s,%s,%s,%s,'GET','CAPTCHA_REQUIRED',now()+interval '30 minutes')
+        """, (host, adapter.source, page.key, page.url))
+    response = client.post(f"/portal-holds/{host}/revalidate", json=request)
+    assert response.status_code == 409 and "independent access hold" in response.json()["detail"]
+    with transaction(snapshot=True) as conn:
+        assert conn.execute("SELECT count(*) FROM portal_route_revalidations").fetchone() == (0,)
+        assert conn.execute("SELECT block_code,lease_token FROM scan_hosts").fetchone() == ("ACCESS_DENIED", None)
+        assert conn.execute("SELECT block_code,cleared_at FROM portal_listing_holds").fetchone() == ("CAPTCHA_REQUIRED", None)
 
 
 def test_denied_revalidation_retains_original_hold(test_schema, client, monkeypatch):
@@ -267,7 +291,7 @@ def test_denied_revalidation_retains_original_hold(test_schema, client, monkeypa
 
 
 def test_disabled_jammu_stays_out_of_plans_and_preserves_history(test_schema, client):
-    from critical_app.adapters.aiims_jammu import PAGES
+    from critical_app.adapters.aiims_jammu import HOST, PAGES
 
     migrate()
     with transaction() as conn:
@@ -275,12 +299,61 @@ def test_disabled_jammu_stays_out_of_plans_and_preserves_history(test_schema, cl
         conn.execute("INSERT INTO sources(key,name,url) VALUES ('aiims-jammu','Jammu archive',%s)", (page.url,))
         conn.execute("""INSERT INTO source_observations(source_key,listing_url,observation_key,payload,content_hash)
             VALUES ('aiims-jammu',%s,'old','{"listing_title":"Retained old notice"}','proof')""", (page.url,))
+        assert "aiims-jammu" not in ADAPTERS
+        for opt_in in (True, False):
+            conn.execute("UPDATE sources SET direct_opt_in=%s WHERE key='aiims-jammu'", (opt_in,))
+            assert "aiims-jammu" not in mode_plans(conn, "quick")
+            with pytest.raises(ScanConflict, match="Direct retrieval"):
+                start_scan(conn, "quick", page_plan={"aiims-jammu": [page]})
         assert "aiims-jammu" not in mode_plans(conn, "comprehensive")
-        run = start_scan(conn, "quick", page_plan={"aiims-jammu": [page]})
+        assert conn.execute("SELECT count(*) FROM scans").fetchone() == (0,)
+
+        # A pre-existing pending page must be closed without contacting the publisher.
+        run, = conn.execute("INSERT INTO scans(mode,status) VALUES ('quick','queued') RETURNING id").fetchone()
+        conn.execute("INSERT INTO scan_hosts(host) VALUES (%s)", (HOST,))
+        conn.execute("INSERT INTO scan_sources VALUES (%s,'aiims-jammu',true)", (run,))
+        conn.execute("""
+            INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host)
+            VALUES (%s,'aiims-jammu',%s,%s,%s,%s)
+        """, (run, page.key, page.number, page.url, HOST))
     assert not process_one(uuid4())
     with transaction(snapshot=True) as conn:
         assert conn.execute("SELECT content_hash FROM source_observations").fetchall() == [("proof",)]
         result = read_scan(conn, run)["scan"]
-        assert result["sources"][0]["pages"][0]["error_code"] == "USER_DISABLED"
+        assert result["status"] == "failed"
+        saved = result["sources"][0]["pages"][0]
+        assert (saved["error_code"], saved["attempts"]) == ("USER_DISABLED", 0)
+        assert not saved["can_retry"] and not saved["can_continue"]
+        assert [e["error_code"] for e in result["events"] if e["kind"] == "access_blocked"] == ["USER_DISABLED"]
     status = client.get("/coverage/sources").json()
     assert next(row for row in status["rows"] if row["key"] == "aiims-jammu")["classification"] == "user_disabled"
+
+
+def test_nic_route_inventory_covers_current_entries_without_session_urls():
+    from critical_app.adapters.nic_endpoints import PORTALS
+    from critical_app.portal_holds import nic_checkpoints
+
+    entries = nic_checkpoints()
+    assert len({row["host"] for row in entries}) == 7
+    assert {row["source_key"] for row in entries if row["page_key"] == "latest-home"} == set(PORTALS)
+    assert len({(row["source_key"], row["page_key"]) for row in entries}) == len(entries)
+    for row in entries:
+        assert row["url"].startswith(PORTALS[row["source_key"]])
+        assert "session=" not in row["url"] and "sp=" not in row["url"]
+
+
+@pytest.mark.parametrize("code", ["LEGAL_ACCESS_DENIED", "AUTH_REQUIRED", "ROBOTS_DISALLOWED"])
+def test_harder_publisher_policy_ends_route_revalidation(test_schema, client, monkeypatch, code):
+    migrate()
+    host, adapter, _, _, _, _, request = held_portal()
+
+    def restricted(page):
+        raise FetchError(code, "Publisher restriction.")
+
+    monkeypatch.setattr(adapter, "fetch", restricted)
+    result = client.post(f"/portal-holds/{host}/revalidate", json=request)
+    assert result.json()["error_code"] == code
+    report = client.get("/portal-holds").json()
+    assert report["holds"][0]["block_code"] == code
+    assert not any(row["supports_revalidation"] for row in report["holds"][0]["routes"])
+    assert all(row["hold_reason"] == code for row in report["nic_routes"] if row["host"] == host)

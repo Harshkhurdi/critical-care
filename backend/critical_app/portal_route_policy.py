@@ -3,6 +3,7 @@
 from sqlalchemy import text
 
 ROUTE_HOLDS = frozenset({"CAPTCHA_REQUIRED", "ACCESS_DENIED"})
+ACCESS_BLOCKS = ROUTE_HOLDS | {"AUTH_REQUIRED", "ROBOTS_DISALLOWED", "LEGAL_ACCESS_DENIED"}
 HLL_REGISTER_KEY_PREFIX = "tenders-"
 LEGACY_HLL_HOLD_PAGE_KEY = "verification:hll_listing"
 
@@ -106,8 +107,15 @@ def blocked_resource_sql(host="a.host", url="a.url", method="'GET'", page_key=No
 def record_resource_hold(conn, *, host, source_key, page_key, url, token, code, method="GET", retry_after=None):
     """Record a resource refusal only while this worker still owns the HTTP lease."""
     hll_register = len(operation_hold_keys(source_key, page_key, method)) == 2
+    # The exact regional PageSpec is shared with the scanner, rather than
+    # inventing a verification-only hold identity for the same official GET.
+    from critical_app.auto_verify_sources import institution_listing_kind, institution_listing_page
+
+    regional_kind = institution_listing_kind(source_key, url) if method == "GET" else None
+    regional_page = institution_listing_page(regional_kind, url)
+    regional_listing = bool(regional_page and regional_page.key == page_key)
     if (code not in ROUTE_HOLDS or method not in {"GET", "POST"}
-            or not (page_key == "attachment" or page_key.startswith("verification:") or hll_register)):
+            or not (page_key == "attachment" or page_key.startswith("verification:") or hll_register or regional_listing)):
         raise ValueError("Unrecognized official resource restriction.")
     return conn.execute(text("""
         INSERT INTO portal_listing_holds(host,source_key,page_key,url,method,block_code,cooldown_until)

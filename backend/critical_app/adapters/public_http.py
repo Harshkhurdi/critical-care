@@ -13,6 +13,7 @@ import logging
 from math import ceil
 import os
 from pathlib import Path
+from random import uniform
 import re
 import ssl
 from time import monotonic, sleep
@@ -40,6 +41,10 @@ REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 ROBOTS_LIMIT = 512_000
 HTML_LIMIT = 2_000_000
 DISCONNECT_BACKOFF = (0.3, 0.6, 1.0, 1.5)
+GEM_DISCONNECT_BACKOFF = (0.4, 0.9, 1.7)
+GEM_PDF = re.compile(
+    r"https://bidplus\.gem\.gov\.in/(?:showbidDocument|showradocumentPdf|showdirectradocumentPdf)/[1-9][0-9]{0,17}"
+)
 TLS_CONTEXT = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 _probe = ContextVar("single_listing_probe", default=None)
 _robots_snapshot = ContextVar("robots_snapshot", default=None)
@@ -69,7 +74,7 @@ def _https_host(url):
     raise FetchError("UNSUPPORTED_ROUTE", "The public route must use a verified HTTPS origin.")
 
 
-def tls_context_for(url):
+def publisher_ca_pem(url):
     """Extra roots require an exact host, an absolute PEM path and a pinned file digest."""
     host = _https_host(url)
     try:
@@ -77,7 +82,7 @@ def tls_context_for(url):
         if not isinstance(bundles, dict):
             raise ValueError
         if host not in bundles:
-            return TLS_CONTEXT
+            return None
         entry = bundles[host]
         path = Path(entry["path"])
         if not path.is_absolute() or not path.is_file() or path.is_symlink():
@@ -94,13 +99,20 @@ def tls_context_for(url):
         verifier.load_verify_locations(cadata=pem)
         if verifier.cert_store_stats()["x509_ca"] != len(blocks):
             raise ValueError
-        context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cadata=pem)
-        context.verify_mode = ssl.CERT_REQUIRED
-        context.check_hostname = True
-        return context
+        return pem
     except (KeyError, OSError, ValueError, TypeError, RecursionError):
         raise FetchError("TLS_VERIFICATION_FAILED", "The configured publisher CA bundle could not be verified.") from None
+
+
+def tls_context_for(url):
+    pem = publisher_ca_pem(url)
+    if pem is None:
+        return TLS_CONTEXT
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=pem)
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    return context
 
 
 TRANSIENT_DISCONNECTS = (RemoteDisconnected, ConnectionResetError)
@@ -108,6 +120,18 @@ TRANSIENT_DISCONNECTS = (RemoteDisconnected, ConnectionResetError)
 
 def is_remote_disconnect(error) -> bool:
     return isinstance(error, TRANSIENT_DISCONNECTS) or isinstance(getattr(error, "reason", None), TRANSIENT_DISCONNECTS)
+
+
+def wait_for_disconnect_retry(error, attempt, delays, deadline, *, jitter=False):
+    if not is_remote_disconnect(error) or attempt >= len(delays):
+        return False
+    delay = delays[attempt]
+    if jitter:
+        delay *= uniform(0.8, 1.2)
+    if monotonic() + delay >= deadline:
+        return False
+    sleep(delay)
+    return True
 
 
 def error_type_name(error) -> str:
@@ -223,17 +247,32 @@ def read_body(response, limit, deadline):
     raise FetchError("TIMEOUT", "The source response exceeded the time limit.")
 
 
-def access_error(response, limit, deadline, status):
+def publisher_restriction(response, limit, deadline, status, delay):
+    metadata = {"http_status": status, "retry_after_seconds": delay}
+    if status == 451:
+        error = FetchError("LEGAL_ACCESS_DENIED", "The publisher returned a legal access restriction.", **metadata)
+        error.host_restriction = True
+        return error
     if status in {401, 407}:
-        return FetchError("AUTH_REQUIRED", "The publisher requires authenticated access.", http_status=status)
+        return FetchError("AUTH_REQUIRED", "The publisher requires authenticated access.", **metadata)
+    challenge = response.headers.get("CF-Mitigated", "").strip().lower() == "challenge"
+    if challenge:
+        error = FetchError("ACCESS_DENIED", "The publisher returned a protected challenge.", **metadata)
+        error.host_restriction = True
+        return error
+    delayed = status == 200 and delay is not None
+    if status != 403 and not delayed:
+        return None
     if response.headers.get_content_type() == "text/html":
         try:
-            body = read_body(response, limit, deadline).decode("utf-8", errors="replace")
+            body = read_body(response, min(limit, HTML_LIMIT), deadline).decode("utf-8", errors="replace")
         except (FetchError, OSError, HTTPException):
             body = ""
         if has_captcha(body):
-            return FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.", http_status=status)
-    return FetchError("ACCESS_DENIED", "The source denied automated access.", http_status=status)
+            return FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.", **metadata)
+    if delayed:
+        return FetchError("RATE_LIMITED", "The publisher requested a pause.", **metadata)
+    return FetchError("ACCESS_DENIED", "The source denied automated access.", **metadata)
 
 
 def public_get(url, *, content_type, limit, opener=None, referer=None):
@@ -312,7 +351,12 @@ def request_public_page(url, *, content_type, limit, opener, referer, data=None)
         headers["Content-Type"] = "application/x-www-form-urlencoded"
         headers["Origin"] = f"https://{urlsplit(url).netloc}"
     opener = _opener_for(url, opener)
-    delays = DISCONNECT_BACKOFF if data is None and probe is None else ()
+    gem_document = data is None and GEM_PDF.fullmatch(url) is not None
+    delays = ()
+    if data is None and probe is None:
+        delays = GEM_DISCONNECT_BACKOFF if gem_document else DISCONNECT_BACKOFF
+    if gem_document:
+        headers["Connection"] = "close"
     checking_robots = urlsplit(url).path == "/robots.txt"
     seen = {url}
     attempt = 0
@@ -321,31 +365,37 @@ def request_public_page(url, *, content_type, limit, opener, referer, data=None)
         request = Request(url, headers=headers, data=data)
         try:
             with opener.open(request, timeout=min(SOCKET_TIMEOUT, max(0.01, deadline - monotonic()))) as response:
-                if response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                    raise access_error(response, limit, deadline, response.status)
-                if response.status != 200 or response.headers.get_content_type() not in allowed:
-                    if response.headers.get_content_type() == "text/html":
-                        body = read_body(response, min(limit, HTML_LIMIT), deadline)
-                        if has_captcha(body.decode("utf-8", errors="replace")):
-                            raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.")
-                    raise FetchError("UNEXPECTED_RESPONSE", "The source returned an unexpected response type.")
-                body = read_body(response, limit, deadline)
-                if probe is not None and not checking_robots and has_captcha(body.decode("utf-8", errors="replace")):
-                    raise FetchError("CAPTCHA_REQUIRED", "The listing still requires human verification.")
+                status = response.status
+                delay = retry_after(response.headers.get("Retry-After"))
+                restriction = publisher_restriction(response, limit, deadline, status, delay)
+                if restriction:
+                    raise restriction
+                media_type = response.headers.get_content_type()
+                unexpected = status != 200 or media_type not in allowed
+                inspect_captcha = media_type == "text/html" and (unexpected or delay is not None or probe is not None)
+                if unexpected and not inspect_captcha:
+                    raise FetchError("UNEXPECTED_RESPONSE", "The source returned an unexpected response type.",
+                                     http_status=status, retry_after_seconds=delay)
+                body = read_body(response, min(limit, HTML_LIMIT) if unexpected else limit, deadline)
+                if inspect_captcha and has_captcha(body.decode("utf-8", errors="replace")):
+                    raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.",
+                                     http_status=status, retry_after_seconds=delay)
+                if unexpected:
+                    raise FetchError("UNEXPECTED_RESPONSE", "The source returned an unexpected response type.",
+                                     http_status=status, retry_after_seconds=delay)
                 return body
         except HTTPError as response:
             with response:
                 status = response.code
                 delay = retry_after(response.headers.get("Retry-After"))
+                restriction = publisher_restriction(response, limit, deadline, status, delay)
+                if restriction:
+                    raise restriction from None
                 if status == 429 or (status >= 500 and delay is not None):
                     raise FetchError(
                         "RATE_LIMITED", "The source requested a pause.",
                         http_status=status, retry_after_seconds=delay,
                     ) from None
-                if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                    error = access_error(response, limit, deadline, status)
-                    error.retry_after_seconds = delay
-                    raise error from None
                 if 300 <= status < 400:
                     if data is not None or delay is not None:
                         raise FetchError("REDIRECT_DISALLOWED", "The source redirected a restricted request.",
@@ -365,8 +415,7 @@ def request_public_page(url, *, content_type, limit, opener, referer, data=None)
                     http_status=status, retry_after_seconds=delay,
                 ) from None
         except (URLError, OSError, HTTPException) as error:
-            if is_remote_disconnect(error) and attempt < len(delays):
-                sleep(delays[attempt])
+            if wait_for_disconnect_retry(error, attempt, delays, deadline, jitter=gem_document):
                 attempt += 1
                 continue
             if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
@@ -394,20 +443,20 @@ def _check_fallback_body(body):
         raise FetchError("ROBOTS_UNVERIFIED", "An unreadable robots response contains access rules.")
 
 
-def _robots_text(host, robots_url):
-    fallback = _fallback_enabled(host)
+def _robots_text(host, robots_url, *, strict=False):
+    fallback = not strict and _fallback_enabled(host)
     types = {"text/plain", "text/html", "application/octet-stream"} if fallback else "text/plain"
     try:
         raw = public_get(robots_url, content_type=types, limit=ROBOTS_LIMIT)
     except FetchError as error:
-        if error.error_code == "HTTP_ERROR" and error.http_status in {404, 410}:
+        if error.error_code == "HTTP_ERROR" and error.http_status in {404, 410} and error.retry_after_seconds is None:
             return ""
         if (fallback and error.error_code == "HTTP_ERROR" and 500 <= (error.http_status or 0) < 600
-                and error.retry_after_seconds is None):
+                and error.retry_after_seconds is None and host in _last_policy):
             log.warning("Using configured robots fallback for %s after HTTP %s.", host, error.http_status)
-            return _last_policy.get(host, "")
+            return _last_policy[host]
         if error.error_code in {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED", "ACCESS_DENIED", "CAPTCHA_REQUIRED",
-                                "AUTH_REQUIRED", "TLS_VERIFICATION_FAILED"} or (
+                                "AUTH_REQUIRED", "LEGAL_ACCESS_DENIED", "TLS_VERIFICATION_FAILED"} or (
             error.error_code == "HTTP_ERROR" and (error.http_status == 408 or (error.http_status or 0) >= 500)
         ):
             raise
@@ -423,26 +472,30 @@ def _robots_text(host, robots_url):
     if malformed:
         if fallback:
             _check_fallback_body(body)
-            log.warning("Using configured robots fallback for %s after an unreadable response.", host)
-            return _last_policy.get(host, "")
+            if host in _last_policy:
+                log.warning("Using configured robots fallback for %s after an unreadable response.", host)
+                return _last_policy[host]
         raise FetchError("ROBOTS_UNVERIFIED", "The source robots.txt could not be verified.")
-    if fallback:
+    if _fallback_enabled(host):
         _last_policy[host] = body
     return body
 
 
-def check_robots(url, robots_url):
+def check_robots(url, robots_url, *, strict=False):
     """Return the applicable rules for same-origin subrequests in the current operation."""
     host = _https_host(url)
     if host != _https_host(robots_url) or urlsplit(robots_url).path != "/robots.txt":
         raise FetchError("ROBOTS_UNVERIFIED", "The source robots URL does not match the requested host.")
     _robots_snapshot.set(None)
     try:
-        robots = _robots_text(host, robots_url)
+        robots = _robots_text(host, robots_url, strict=strict or _probe.get() is not None)
         enforce_robots(url, robots)
     except FetchError as error:
         # A refusal at the common policy endpoint isn't a listing-specific 403.
         error.host_restriction = True
+        if error.error_code in {"HTTP_ERROR", "TLS_VERIFICATION_FAILED", "ACCESS_DENIED"}:
+            status = f" (HTTP {error.http_status})" if error.http_status else ""
+            error.args = (f"robots.txt{status}: {error}",)
         raise
     _robots_snapshot.set((host, robots))
     return robots

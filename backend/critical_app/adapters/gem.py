@@ -21,11 +21,12 @@ from zoneinfo import ZoneInfo
 from critical_app.processing_metrics import measure
 
 from . import public_http
+from .institutional_candidates import is_medical_package
 from .jk_chd_buyers import REGIONAL_BUYERS as JK_CHD_BUYERS
 from .listings import ListingAdapter, matches_for, stable_hash
 from .public_http import (
-    HTML_LIMIT, RESPONSE_TIMEOUT, SOCKET_TIMEOUT, TLS_CONTEXT, USER_AGENT, NoRedirect, access_error,
-    check_robots, error_type_name, has_captcha, is_remote_disconnect, read_body, retry_after, safe_target,
+    HTML_LIMIT, RESPONSE_TIMEOUT, SOCKET_TIMEOUT, USER_AGENT, NoRedirect, publisher_restriction,
+    check_robots, error_type_name, has_captcha, read_body, retry_after, safe_target,
 )
 from .types import FetchedPage, FetchError, PageSpec
 
@@ -64,6 +65,21 @@ DEEP_SEARCH_TERMS = {
     "gem-icu-monitor": "ICU monitor",
     "gem-vital-signs-monitor": "vital signs monitor",
     "gem-icu-equipment": "ICU equipment",
+    "gem-hfnc": "HFNC",
+    "gem-high-flow-nasal-cannula": "high flow nasal cannula",
+    "gem-bipap": "BiPAP",
+    "gem-cpap": "CPAP",
+    "gem-neonatal-ventilator": "neonatal ventilator",
+    "gem-transport-ventilator": "transport ventilator",
+    "gem-portable-ventilator": "portable ventilator",
+    "gem-fluoroscopy": "fluoroscopy",
+    "gem-image-intensifier": "image intensifier",
+    "gem-telemetry-monitor": "telemetry monitor",
+    "gem-modular-monitor": "modular monitor",
+    "gem-central-monitor": "central monitor",
+    "gem-central-monitoring-system": "central monitoring system",
+    "gem-pca-pump": "PCA pump",
+    "gem-patient-controlled-analgesia": "patient controlled analgesia pump",
 }
 DEFAULT_DEEP_CAP = 8
 MAX_DEEP_CAP = 20
@@ -226,11 +242,6 @@ REGIONAL_QUERIES = (
 )
 REGIONAL_BY_KEY = {query.key: (index, query) for index, query in enumerate(REGIONAL_QUERIES, 1)}
 BID_NUMBER = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}")
-LISTING_ALIASES = {
-    "PATIENT_MONITORS": r"\bcentral (?:patient )?monitoring (?:systems?|stations?)\b",
-    "C_ARM": r"\bc[‐‑–—]arms?\b",
-    "INFUSION_PUMPS": r"\binfusion workstations?\b",
-}
 MEDICAL_BUNDLE = re.compile(
     r"\b(?:intensive care(?: unit)?|ICU|critical[ -]care)\s+(?:medical\s+)?(?:equipments?|packages?|BOQ)\b"
     r"|\b(?:hospital|medical)\s+equipments?\s+(?:packages?|bundles?|BOQ)\b"
@@ -279,16 +290,44 @@ def search_token(html: str) -> str:
     return token
 
 
+def check_search_controls(html, mode):
+    controls = SearchControls()
+    controls.feed(html)
+    expected = ("searchType('exact')", "window.param['searchType'] = type",
+                "window.param['searchBid'] = searchparam", f"bidStatusTypeFilter('{mode}')",
+                "postdata['param'] = window.param", "postdata['filter'] = window.filter")
+    if not controls.has_submit or not all(part in html for part in expected):
+        raise FetchError("PARSE_ERROR", "GeM changed its public exact search or status filter.")
+
+
 @measure("source_request")
-def request_body(opener, request: Request, allowed_types: set[str], *, empty_404=None) -> bytes:
-    repeatable = request.data is None or isinstance(request.data, (bytes, bytearray))
-    delays = public_http.DISCONNECT_BACKOFF if repeatable else ()
-    for attempt in range(len(delays) + 1):
+def request_body(opener, request: Request, allowed_types: set[str], *, empty_404=None,
+                 deadline=None, refresh_search=None) -> bytes:
+    method = request.get_method()
+    # This POST implements the public read-only search form. Other POST routes
+    # get one attempt, even when their request bytes could be sent again.
+    search = method == "POST" and request.full_url == SEARCH and isinstance(request.data, bytes)
+    delays = ()
+    if search and refresh_search is not None:
+        delays = public_http.GEM_DISCONNECT_BACKOFF
+    elif method == "GET" and deadline is None:
+        delays = public_http.DISCONNECT_BACKOFF
+    if search:
+        request.add_header("Connection", "close")
+    if deadline is None:
         deadline = monotonic() + RESPONSE_TIMEOUT
+    for attempt in range(len(delays) + 1):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        response_started = False
         try:
-            with opener.open(request, timeout=SOCKET_TIMEOUT) as response:
-                if response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                    raise access_error(response, HTML_LIMIT, deadline, response.status)
+            with opener.open(request, timeout=min(SOCKET_TIMEOUT, remaining)) as response:
+                response_started = True
+                delay = retry_after(response.headers.get("Retry-After"))
+                restriction = publisher_restriction(response, HTML_LIMIT, deadline, response.status, delay)
+                if restriction:
+                    raise restriction
                 if response.status != 200 or response.headers.get_content_type() not in allowed_types:
                     raise FetchError("UNEXPECTED_RESPONSE", "GeM returned an unexpected response type.", http_status=response.status)
                 return read_body(response, HTML_LIMIT, deadline)
@@ -296,10 +335,11 @@ def request_body(opener, request: Request, allowed_types: set[str], *, empty_404
             with response:
                 status = response.code
                 delay = retry_after(response.headers.get("Retry-After"))
-                if status == 429 or (status == 503 and delay is not None):
+                restriction = publisher_restriction(response, HTML_LIMIT, deadline, status, delay)
+                if restriction:
+                    raise restriction from None
+                if status == 429 or (status >= 400 and delay is not None):
                     raise FetchError("RATE_LIMITED", "GeM requested a pause.", http_status=status, retry_after_seconds=delay) from None
-                if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                    raise access_error(response, HTML_LIMIT, deadline, status) from None
                 if status == 404 and request.get_method() == "POST" and (
                     request.full_url == ADVANCED_SEARCH or empty_404
                 ):
@@ -307,11 +347,15 @@ def request_body(opener, request: Request, allowed_types: set[str], *, empty_404
                     if (empty_404 or is_empty_advanced_result)(body):
                         return body
                 if 300 <= status < 400:
-                    raise FetchError("REDIRECT_DISALLOWED", "GeM redirected the verified search.", http_status=status) from None
+                    raise FetchError("REDIRECT_DISALLOWED", "GeM redirected the verified search.", http_status=status,
+                                     retry_after_seconds=delay) from None
                 raise FetchError("HTTP_ERROR", "GeM returned an HTTP error.", http_status=status, retry_after_seconds=delay) from None
         except (URLError, OSError, HTTPException) as error:
-            if is_remote_disconnect(error) and attempt < len(delays):
-                public_http.sleep(delays[attempt])
+            if ((not search or not response_started)
+                    and public_http.wait_for_disconnect_retry(error, attempt, delays, deadline, jitter=search)):
+                if search:
+                    opener, request = refresh_search(deadline)
+                    request.add_header("Connection", "close")
                 continue
             if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
                 getattr(error, "reason", None), ssl.SSLCertVerificationError
@@ -321,13 +365,16 @@ def request_body(opener, request: Request, allowed_types: set[str], *, empty_404
                 raise FetchError("TIMEOUT", "GeM exceeded the request time limit.") from None
             log.warning("GeM connection failed for %s (%s).", safe_target(request.full_url), error_type_name(error))
             raise FetchError("NETWORK_ERROR", "The GeM connection failed.") from None
+    raise FetchError("TIMEOUT", "GeM exceeded the request time limit.")
 
 
-def anonymous_form(url):
-    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=TLS_CONTEXT), NoRedirect(),
+def anonymous_form(url, *, deadline=None):
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=public_http.tls_context_for(url)), NoRedirect(),
                           HTTPCookieProcessor(CookieJar()))
     headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
-    body = request_body(opener, Request(url, headers={**headers, "Accept": "text/html"}), {"text/html"})
+    request = Request(url, headers={**headers, "Accept": "text/html"})
+    limits = {} if deadline is None else {"deadline": deadline}
+    body = request_body(opener, request, {"text/html"}, **limits)
     try:
         html = body.decode("utf-8-sig")
     except UnicodeError:
@@ -337,9 +384,21 @@ def anonymous_form(url):
     return opener, headers, html
 
 
-def public_search_session():
-    opener, headers, html = anonymous_form(LISTING)
-    return opener, headers, html, search_token(html)
+@dataclass
+class _PublicSearchSession:
+    form: tuple
+
+    def __iter__(self):
+        return iter(self.form)
+
+    def __getitem__(self, index):
+        return self.form[index]
+
+
+def public_search_session(*, deadline=None):
+    limits = {} if deadline is None else {"deadline": deadline}
+    opener, headers, html = anonymous_form(LISTING, **limits)
+    return _PublicSearchSession((opener, headers, html, search_token(html)))
 
 
 def is_empty_advanced_result(body):
@@ -398,9 +457,9 @@ def submit_advanced(query, start, end, ordinal):
     return post_search(opener, headers, token, ADVANCED, ADVANCED_SEARCH, payload)
 
 
-def submit_search(keyword: str, page_number: int | None = None, *, require_end_clock: bool = False,
-                  exact: bool = False, session=None) -> bytes:
-    opener, headers, html, token = session if session is not None else public_search_session()
+def _validate_ongoing_form(html, page_number, require_end_clock, exact):
+    if exact:
+        check_search_controls(html, "ongoing_bids")
     if page_number is not None and not (
         re.search(r"postdata\[['\"]page['\"]\]\s*=\s*page\b", html)
         and re.search(r"onPageClick\s*:\s*function\s*\(pageNumber\)\s*\{[^}]*\bloadBids\(pageNumber\)", html)
@@ -412,6 +471,10 @@ def submit_search(keyword: str, page_number: int | None = None, *, require_end_c
         and re.search(r"end_date_js\.toLocaleTimeString\([^\n]*timeZone:\s*['\"]UTC['\"]", html)
     ):
         raise FetchError("PARSE_ERROR", "GeM's public closing-time display no longer matches the reviewed format.")
+
+
+def submit_search(keyword: str, page_number: int | None = None, *, require_end_clock: bool = False,
+                  exact: bool = False, session=None) -> bytes:
     payload = {
         "param": {"searchBid": keyword, "searchType": "exact" if exact else "fullText"},
         "filter": {
@@ -424,11 +487,35 @@ def submit_search(keyword: str, page_number: int | None = None, *, require_end_c
     }
     if page_number is not None and page_number > 1:
         payload["page"] = page_number
-    return post_search(opener, headers, token, LISTING, SEARCH, payload)
+    def validate_form(html):
+        _validate_ongoing_form(html, page_number, require_end_clock, exact)
+
+    session = session if session is not None else public_search_session()
+    return submit_public_search(session, payload, validate_form)
 
 
-def post_search(opener, headers, token, form, endpoint, payload):
-    request = Request(endpoint, data=urlencode({"payload": json.dumps(payload), CSRF_FIELD: token}).encode(), headers={
+def submit_public_search(session, payload, validate_form, *, empty_404=None):
+    opener, headers, html, token = session
+    validate_form(html)
+
+    def refresh_search(deadline):
+        fresh_session = public_search_session(deadline=deadline)
+        new_opener, new_headers, new_html, new_token = fresh_session
+        validate_form(new_html)
+        # Status and corrigendum work can reuse the newly verified form and cookies.
+        session.form = fresh_session.form
+        return new_opener, _search_request(new_headers, new_token, LISTING, SEARCH, payload)
+
+    options = {}
+    if isinstance(session, _PublicSearchSession):
+        options["refresh_search"] = refresh_search
+    if empty_404 is not None:
+        options["empty_404"] = empty_404
+    return post_search(opener, headers, token, LISTING, SEARCH, payload, **options)
+
+
+def _search_request(headers, token, form, endpoint, payload):
+    return Request(endpoint, data=urlencode({"payload": json.dumps(payload), CSRF_FIELD: token}).encode(), headers={
         **headers,
         "Accept": "application/json, text/html",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -436,7 +523,11 @@ def post_search(opener, headers, token, form, endpoint, payload):
         "Referer": form,
         "X-Requested-With": "XMLHttpRequest",
     })
-    return request_body(opener, request, {"application/json", "text/html"})
+
+
+def post_search(opener, headers, token, form, endpoint, payload, **options):
+    request = _search_request(headers, token, form, endpoint, payload)
+    return request_body(opener, request, {"application/json", "text/html"}, **options)
 
 
 def first_value(row: dict, name: str):
@@ -513,9 +604,6 @@ def parse_result_page(body: str, page_number: int, *, include_portal_identity=Fa
         visible_fields = [" ".join(unescape(value).split()) for value in (category, title or "")]
         visible_text = " ".join(visible_fields)
         categories = matches_for(visible_text)
-        for group, alias in LISTING_ALIASES.items():
-            if group not in categories and re.search(alias, visible_text, re.IGNORECASE):
-                categories.append(group)
         start_date, start_timestamp = listed_date(first_value(row, "final_start_date_sort"))
         end_date, end_timestamp = listed_date(first_value(row, "final_end_date_sort"))
         notice = {
@@ -530,7 +618,7 @@ def parse_result_page(body: str, page_number: int, *, include_portal_identity=Fa
         }
         if include_portal_identity:
             notice.update(gem_bid_id=identifier, gem_bid_type=bid_type)
-        if not categories and any(MEDICAL_BUNDLE.search(field) for field in visible_fields):
+        if not categories and any(MEDICAL_BUNDLE.search(field) or is_medical_package(field) for field in visible_fields):
             notice["potential_medical"] = True
         notices.append(notice)
     return notices, total

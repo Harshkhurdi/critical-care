@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from urllib.request import Request
 
 from . import gem
+from .gem import check_search_controls
 from .types import FetchError
 
 
@@ -26,18 +27,7 @@ def search_payload(ordinal=1, *, reference=None, mode="ongoing_bids"):
     return payload
 
 
-def check_search_controls(html, mode):
-    controls = gem.SearchControls()
-    controls.feed(html)
-    expected = ("searchType('exact')", "window.param['searchType'] = type",
-                "window.param['searchBid'] = searchparam", f"bidStatusTypeFilter('{mode}')",
-                "postdata['param'] = window.param", "postdata['filter'] = window.filter")
-    if not controls.has_submit or not all(part in html for part in expected):
-        raise FetchError("PARSE_ERROR", "GeM changed its public exact search or status filter.")
-
-
 def ongoing_response(reference, session):
-    check_search_controls(session[2], "ongoing_bids")
     return gem.submit_search(reference, require_end_clock=True, exact=True, session=session)
 
 
@@ -92,14 +82,15 @@ def source_clock(row, field):
 
 
 def standard_row(reference, mode, expected_controls):
+    def validate_form(html):
+        check_search_controls(html, mode)
+        if not all(part in html for part in expected_controls):
+            raise FetchError("PARSE_ERROR", "GeM changed how the selected status is displayed.")
+
     gem.check_robots(gem.LISTING, gem.ROBOTS)
     gem.check_robots(gem.SEARCH, gem.ROBOTS)
-    opener, headers, html, token = gem.public_search_session()
-    check_search_controls(html, mode)
-    if not all(part in html for part in expected_controls):
-        raise FetchError("PARSE_ERROR", "GeM changed how the selected status is displayed.")
-    body = post_form(opener, headers, gem.LISTING, gem.SEARCH, gem.ORIGIN, gem.CSRF_FIELD, token,
-                     search_payload(reference=reference, mode=mode))
+    body = gem.submit_public_search(gem.public_search_session(), search_payload(reference=reference, mode=mode),
+                                    validate_form, empty_404=gem.is_empty_advanced_result)
     return exact_row(body, reference), sha256(body).hexdigest()
 
 

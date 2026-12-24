@@ -11,14 +11,16 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from critical_app.adapters import ADAPTERS, FetchError, PageSpec
 from critical_app.adapters import browser_session
 from critical_app.adapters.nic_portal import NICTenderAdapter
 from critical_app.adapters.public_http import check_robots, single_listing_probe
-from critical_app.portal_route_policy import ROUTE_HOLDS, is_route_hold, route_access_sql
-from critical_app.scans import event, save_listing_comparison, transaction
+from critical_app.database import host_slot_available
+from critical_app.portal_route_policy import ACCESS_BLOCKS, ROUTE_HOLDS, is_route_hold, route_access_sql, route_block_code_sql
+from critical_app.scans import ASSISTED_SCAN_COMPLETION, ASSISTED_SCAN_MARKER, event, save_listing_comparison, transaction
 
 router = APIRouter(prefix="/portal-holds")
 log = logging.getLogger(__name__)
@@ -37,24 +39,27 @@ class RevalidationRequest(RouteTarget):
     publisher_permission_confirmed: Literal[True]
 
 
-def trusted_permission_link(value):
+def trusted_permission_link(value, host):
     """The reference is recorded for the operator. The app never requests it."""
     try:
         url = urlsplit(value)
-        return (url.scheme == "https" and bool(url.hostname) and url.username is None
+        return (url.scheme == "https" and url.hostname == host and url.username is None
                 and url.password is None and url.port in (None, 443)
                 and value.isprintable() and not any(char in value for char in "\\<>"))
     except ValueError:
         return False
 
 
-def current_adapter(row):
+def current_adapter(row, *, assisted=False):
     source = row["source_key"]
     adapter = ADAPTERS.get(source)
     page = PageSpec(row["page_key"], row["page_number"], row["url"])
     if (row["source_status"] in RESTRICTED_SOURCES or row.get("method", "GET") != "GET"
-            or not isinstance(adapter, NICTenderAdapter) or not adapter.supports_listing_check(page)
+            or not isinstance(adapter, NICTenderAdapter)
             or not adapter.accepts_page(page) or urlsplit(page.url).hostname != row["host"]):
+        return None, None
+    supports = adapter.supports_assisted_listing if assisted else adapter.supports_listing_check
+    if not supports(page):
         return None, None
     return adapter, page
 
@@ -102,14 +107,51 @@ def listing_holds(cur):
     for row in rows:
         supported = (row["scan_id"] is not None and row["host_policy"] is None
                      and current_adapter(row)[0] is not None)
+        assisted = (row["scan_id"] is not None and row["host_policy"] is None
+                    and row["block_code"] == "CAPTCHA_REQUIRED" and current_adapter(row, assisted=True)[0] is not None)
         row.update(restriction_scope="route", allowed=False, last_revalidated=None, supports_revalidation=supported,
-                   supports_assisted_session=supported and row["block_code"] == "CAPTCHA_REQUIRED")
+                   supports_assisted_session=assisted)
         row["required_action"] = (
             "Wait for the cooldown or check this saved public listing once. Other routes have independent access."
-            if supported else "Use the official manual workflow or wait for an eligible future check."
+            if supported or assisted else "Use the official manual workflow or wait for an eligible future check."
         )
         row["routes"] = [row.copy()] if row["scan_id"] else []
     return rows
+
+
+def nic_checkpoints():
+    """Current entry points only. Never expose session URLs or replay historical date windows."""
+    return [
+        {"host": urlsplit(page.url).hostname, "source_key": source, "page_key": page.key, "url": page.url}
+        for source, adapter in ADAPTERS.items() if isinstance(adapter, NICTenderAdapter)
+        for page in adapter.plan() + adapter.plan_comprehensive()
+    ]
+
+
+def nic_route_status(cur):
+    # Use the same live gate as the worker. A saved assisted observation and
+    # an expired cooldown are neither proof of successful automated retrieval.
+    return cur.execute(f"""
+        SELECT p.host,p.source_key,p.page_key,scan_listing_method(p.source_key,p.page_key) AS method,
+            CASE WHEN catalog.key IS NULL THEN 'unregistered'
+                 WHEN catalog.status IN ('user_disabled','permission_required','manual_only') THEN catalog.status
+                 ELSE {route_block_code_sql()} END AS hold_reason,
+            h.next_allowed,history.assisted_at,history.cleared_at
+        FROM jsonb_to_recordset(%s::jsonb) p(host text,source_key text,page_key text,url text)
+        LEFT JOIN sources catalog ON catalog.key=p.source_key
+        LEFT JOIN scan_hosts h ON h.host=p.host
+        LEFT JOIN LATERAL (
+            SELECT max(e.at) FILTER (WHERE e.kind='assisted_listing_saved') AS assisted_at,
+                   max(e.at) FILTER (WHERE e.kind='portal_probe_validated') AS cleared_at
+            FROM scan_pages checkpoint JOIN scan_events e
+              ON e.scan_id=checkpoint.scan_id AND e.source_key=checkpoint.source_key
+              AND e.page_number=checkpoint.page_number
+            WHERE checkpoint.host=p.host AND checkpoint.source_key=p.source_key
+              AND checkpoint.page_key=p.page_key AND checkpoint.url=p.url
+              AND e.kind IN ('assisted_listing_saved','portal_probe_validated')
+        ) history ON true
+        ORDER BY p.host,p.source_key,p.page_key
+    """, (Jsonb(nic_checkpoints()),)).fetchall()
 
 
 @router.get("")
@@ -144,6 +186,7 @@ def portal_holds():
             ORDER BY p.host,p.source_key,p.page_key,p.url,s.started_at DESC
         """).fetchall()
         scoped = listing_holds(cur)
+        nic_routes = nic_route_status(cur)
     for host in hosts:
         host["routes"] = []
         host["restriction_scope"] = "host"
@@ -151,20 +194,19 @@ def portal_holds():
         for route in routes:
             if route["host"] != host["host"]:
                 continue
-            route["supports_revalidation"] = (host["block_code"] in ROUTE_HOLDS and route["page_key"] == "latest-home"
-                                               and current_adapter(route)[0] is not None)
+            route["supports_revalidation"] = host["block_code"] in ROUTE_HOLDS and current_adapter(route)[0] is not None
             route["supports_assisted_session"] = False
             route["next_allowed"] = host["next_allowed"]
             host["routes"].append(route)
         if any(route["supports_revalidation"] for route in host["routes"]):
             host["required_action"] = "Revalidate an exact public route only after documenting publisher authorization."
-    return {"holds": hosts + scoped}
+    return {"holds": hosts + scoped, "nic_routes": nic_routes}
 
 
 def reserve_revalidation(host, review):
     review_url = review.permission_url.strip()
     rationale = review.permission_summary.strip()
-    if not trusted_permission_link(review_url) or len(rationale) < 20:
+    if not trusted_permission_link(review_url, host) or len(rationale) < 20:
         raise HTTPException(422, "Record a public HTTPS publisher authorization reference and explain the approved scope.")
     token = uuid4()
     with transaction() as conn, conn.cursor(row_factory=dict_row) as cur:
@@ -178,9 +220,9 @@ def reserve_revalidation(host, review):
         if any(at and at > gate["now"] for at in (gate["lease_until"], gate["next_allowed"])):
             raise HTTPException(409, "The portal is busy or must finish its cooldown.")
         if cur.execute("""
-            SELECT FROM portal_route_revalidations
+            SELECT 1 FROM portal_route_revalidations
             WHERE host=%s AND started_at>clock_timestamp()-interval '10 minutes'
-        """, (host,)).fetchone():
+        """, (host,)).fetchone() is not None:
             raise HTTPException(409, "A recent portal revalidation is on cooldown.")
         row = cur.execute("""
             SELECT p.*,s.status AS source_status FROM scan_pages p JOIN sources s ON s.key=p.source_key
@@ -191,13 +233,15 @@ def reserve_revalidation(host, review):
         if row["source_status"] in {"user_disabled", "permission_required", "manual_only"}:
             raise HTTPException(409, "The source is disabled or its direct route requires manual access.")
         adapter, page = current_adapter(row)
-        if adapter is None or page.key != "latest-home":
+        if adapter is None:
             raise HTTPException(409, "This saved route has no supported public revalidation method.")
         if cur.execute("""
-            SELECT FROM portal_listing_holds WHERE host=%s AND source_key=%s AND page_key=%s
+            SELECT 1 FROM portal_listing_holds WHERE host=%s AND source_key=%s AND page_key=%s
                 AND url=%s AND method='GET' AND cleared_at IS NULL AND cooldown_until>clock_timestamp()
-        """, (host, review.source_key, page.key, page.url)).fetchone():
+        """, (host, review.source_key, page.key, page.url)).fetchone() is not None:
             raise HTTPException(409, "This listing also has an independent access hold.")
+        if not host_slot_available(conn):
+            raise HTTPException(409, "The local request limit has been reached. Wait for an active check to finish.")
         conn.execute("""
             UPDATE portal_route_revalidations SET state='failed',checked_at=clock_timestamp(),error_code='INTERRUPTED',
                 detail='The earlier check did not finish within its lease.'
@@ -257,9 +301,11 @@ def revalidate_route(host: str, review: RevalidationRequest):
         """, ("validated" if validated else "failed", validated, error, detail, observations, fingerprint, token))
         conn.execute("""
             UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
+                block_code=coalesce(%s,block_code),
                 next_allowed=greatest(next_allowed,clock_timestamp()+%s*interval '1 second')
             WHERE host=%s AND lease_token=%s
-        """, (delay, host, token))
+        """, (error if owned and same_hold and error in ACCESS_BLOCKS - ROUTE_HOLDS else None,
+              delay, host, token))
     return {"validated": validated, "error_code": error, "detail": detail, "observations": observations,
             "scope": "one_exact_listing", "host_hold_retained": True}
 
@@ -301,15 +347,14 @@ def _reserve_route(host, target, *, assisted):
         """, (host, target.scan_id, target.source_key, target.page_key)).fetchone()
         if not row:
             raise HTTPException(404, "No active listing hold matches the saved checkpoint.")
-        adapter, page = current_adapter(row)
+        adapter, page = current_adapter(row, assisted=assisted)
         if adapter is None or row["block_code"] not in ROUTE_HOLDS:
             raise HTTPException(409, "This listing requires the publisher's manual workflow.")
         if assisted and row["block_code"] != "CAPTCHA_REQUIRED":
             raise HTTPException(409, "Assistance requires a confirmed CAPTCHA on this listing.")
         if row["last_attempted"] and row["last_attempted"] + timedelta(minutes=10) > gate["now"]:
             raise HTTPException(409, "This listing was checked recently. Wait for the check interval.")
-        leased, = conn.execute("SELECT count(*) FROM scan_hosts WHERE lease_until>clock_timestamp()").fetchone()
-        if leased >= 3:
+        if not host_slot_available(conn):
             raise HTTPException(409, "The local request limit has been reached. Wait for an active check to finish.")
         conn.execute("""
             UPDATE scan_hosts SET lease_token=%s,lease_until=clock_timestamp()+%s WHERE host=%s
@@ -324,6 +369,11 @@ def _save_assisted_page(conn, reservation, fetched):
     source, page = reservation.target.source_key, reservation.page
     adapter = reservation.adapter
     result = adapter.persist(conn, fetched)
+    if result.tender_ids:
+        from critical_app.scans_worker import queue_listing_verification
+        # Record material listing revisions even though assisted capture is one
+        # observation only. Normal reconciliation handles subsequent work.
+        queue_listing_verification(conn, source, result.tender_ids, enqueue=False)
     scan_id, = conn.execute("""
         INSERT INTO scans(mode,status,finished_at) VALUES (%s,'completed',clock_timestamp()) RETURNING id
     """, ("quick" if page.key == "latest-home" else "comprehensive",)).fetchone()
@@ -331,17 +381,18 @@ def _save_assisted_page(conn, reservation, fetched):
     conn.execute("""
         INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host,status,attempts,
             first_attempt,last_attempt,completed_at,content_fingerprint,parser_version,tender_ids,
-            candidates,observation_count,byte_length,scope_limit)
+            candidates,observation_count,byte_length,reported_results,scope_limit)
         VALUES (%s,%s,%s,%s,%s,%s,'completed',1,clock_timestamp(),clock_timestamp(),clock_timestamp(),
-                %s,%s,%s,%s,%s,%s,%s)
+                %s,%s,%s,%s,%s,%s,%s,%s)
     """, (scan_id, source, page.key, page.number, page.url, reservation.host, fetched.content_fingerprint,
           adapter.parser_version, result.tender_ids, result.candidates, result.observation_count,
-          fetched.byte_length, fetched.scope_limit))
+          fetched.byte_length, fetched.reported_results, fetched.scope_limit))
     claim = SimpleNamespace(scan_id=scan_id, source_key=source, page_key=page.key, url=page.url, number=page.number)
     save_listing_comparison(conn, claim, fetched, adapter.parser_version)
     event(conn, scan_id, "page_completed", "Saved one human-confirmed listing in an isolated browser session.",
           source=source, number=page.number, attempt=1)
-    event(conn, scan_id, "scan_completed", "The assisted scan was limited to one saved public route.")
+    event(conn, scan_id, ASSISTED_SCAN_MARKER, "Completed a human-confirmed observation, not an automated run.")
+    event(conn, scan_id, "scan_completed", ASSISTED_SCAN_COMPLETION)
     return scan_id
 
 
@@ -370,7 +421,7 @@ def _finish_route(reservation, fetched=None, error=None):
         """, (*key, target.scan_id)).fetchone()
         delay = max(15, error.retry_after_seconds or 0) if error else 2
         hard_code = None
-        if error and error.error_code in {"AUTH_REQUIRED", "ROBOTS_DISALLOWED", *ROUTE_HOLDS} and (
+        if error and error.error_code in ACCESS_BLOCKS and (
             getattr(error, "host_restriction", False) or not is_route_hold(error.error_code, error.http_status)
         ):
             hard_code = error.error_code
@@ -379,9 +430,11 @@ def _finish_route(reservation, fetched=None, error=None):
                 next_allowed=greatest(next_allowed,clock_timestamp()+%s)
             WHERE host=%s AND lease_token=%s
         """, (hard_code, timedelta(seconds=delay), host, reservation.token))
+        supports = (reservation.adapter.supports_assisted_listing if reservation.assisted
+                    else reservation.adapter.supports_listing_check)
         if (gate["block_code"] or not row or row["source_status"] in RESTRICTED_SOURCES
                 or row["last_seen_at"] != reservation.last_seen or row["block_code"] != reservation.block_code
-                or row["page_number"] != page.number or not reservation.adapter.supports_listing_check(page)):
+                or row["page_number"] != page.number or not supports(page)):
             return interrupted
         if error:
             code = error.error_code
@@ -446,7 +499,10 @@ def start_assisted_session(host: str, target: RouteTarget):
 
     try:
         with single_listing_probe(reservation.page.url):
-            rules = check_robots(reservation.page.url, reservation.adapter.robots_url)
+            rules = check_robots(reservation.page.url, reservation.adapter.robots_url, strict=True)
+        organisation = reservation.adapter.assisted_organisation(reservation.page)
+        if organisation:
+            return browser_session.start(host, reservation.page, rules, finish, organisation=organisation)
         return browser_session.start(host, reservation.page, rules, finish)
     except FetchError as failure:
         result = _finish_route(reservation, error=failure)

@@ -8,9 +8,11 @@ import re
 import subprocess
 import threading
 from time import monotonic
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from .public_http import HTML_LIMIT, USER_AGENT
+from .nic_organisations import SESSION_OPTIONAL_HOSTS
+from .public_http import HTML_LIMIT, USER_AGENT, publisher_ca_pem
 from .types import FetchError
 
 SESSION_SECONDS = 150
@@ -40,17 +42,29 @@ def _read_message(process):
     message = json.loads(line)
     if message.get("error") == "expired":
         raise FetchError("SESSION_EXPIRED", "The browser session expired. The hold remains.")
+    delay = message.get("delay")
+    delay = delay if type(delay) is int and 0 <= delay <= 9_999_999_999 else None
     if message.get("error") == "rate":
         raise FetchError("RATE_LIMITED", "The publisher requested a pause.",
-                         retry_after_seconds=message.get("delay", 1800))
+                         retry_after_seconds=1800 if delay is None else delay)
     if message.get("error") == "captcha":
         raise FetchError("CAPTCHA_REQUIRED", "The public listing still requires human verification.")
     if message.get("error") == "auth":
-        raise FetchError("AUTH_REQUIRED", "The publisher requires authenticated access.")
+        raise FetchError("AUTH_REQUIRED", "The publisher requires authenticated access.",
+                         http_status=message.get("status"), retry_after_seconds=delay)
     if message.get("error") == "denied":
-        raise FetchError("ACCESS_DENIED", "The publisher denied access to this route.", http_status=403)
+        if message.get("challenge") and message.get("status") != 451:
+            failure = FetchError("ACCESS_DENIED", "The publisher returned a protected challenge.",
+                                 http_status=message.get("status"), retry_after_seconds=delay)
+            failure.host_restriction = True
+            raise failure
+        if message.get("status") == 451:
+            raise FetchError("LEGAL_ACCESS_DENIED", "The publisher returned a legal access restriction.", http_status=451, retry_after_seconds=delay)
+        raise FetchError("ACCESS_DENIED", "The publisher denied access to this route.", http_status=403, retry_after_seconds=delay)
     if message.get("error") == "redirect":
         raise FetchError("REDIRECT_DISALLOWED", "The browser did not follow the publisher's redirect.")
+    if message.get("error") == "tls":
+        raise FetchError("TLS_VERIFICATION_FAILED", "The browser transport did not trust the publisher's TLS certificate.")
     if message.get("error") == "size":
         raise FetchError("RESPONSE_TOO_LARGE", "The assisted response exceeded its byte limit.")
     if message.get("error") == "layout":
@@ -68,6 +82,7 @@ def _run(session, config, finish):
         # Do not expose app credentials, debugger settings or TLS overrides to the helper.
         env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH")
                if key in os.environ}
+        env["NODE_USE_SYSTEM_CA"] = "1"
         with subprocess.Popen(["node", str(HELPER)], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             watchdog = threading.Timer(SESSION_SECONDS + 15, process.kill)
@@ -82,6 +97,8 @@ def _run(session, config, finish):
                     session.state = "waiting"
                     session.detail = ("Complete human verification in the local window within 150 seconds. "
                                       "Do not enter account credentials. Leave the selected listing open.")
+                    if config.get("organisation"):
+                        session.detail += f" Select the displayed tender count for {config['organisation']} manually."
                 message = _read_message(process)
                 if not session.confirmed or message.get("state") != "listing":
                     raise ValueError
@@ -111,9 +128,19 @@ def _run(session, config, finish):
         session.state, session.detail = state, detail
 
 
-def start(host, page, robots, finish):
+def start(host, page, robots, finish, *, organisation=None):
     # Only a reviewed PageSpec arrives here. No user-selected URLs, profiles,
     # browser arguments, arbitrary navigation or stored authentication state.
+    if urlsplit(page.url).hostname != host:
+        raise FetchError("UNSUPPORTED_ROUTE", "The listing does not match the reserved publisher.")
+    # Send the verified bytes through the private pipe. Never pass a CA path,
+    # other hosts' settings or a process-wide trust override to the browser.
+    ca_pem = publisher_ca_pem(page.url)
+    unrestricted_paths = not re.search(r"\bdisallow\s*:[ \t]*[^\s#]", robots or "", re.I)
+    if organisation and not unrestricted_paths:
+        # The selected count link is a session-bound URL discovered in memory.
+        # Never extend an exact entry-page authorization to another robots scope.
+        raise FetchError("ROBOTS_UNVERIFIED", "The organisation follow-up needs manual review of the publisher's access rules.")
     session = _Session(host)
     with _lock:
         for key, previous in list(_sessions.items()):
@@ -125,8 +152,11 @@ def start(host, page, robots, finish):
     config = {
         "url": page.url, "home": page.key == "latest-home", "userAgent": USER_AGENT,
         "seconds": SESSION_SECONDS, "limit": HTML_LIMIT,
+        "organisation": organisation,
+        "optionalSession": host in SESSION_OPTIONAL_HOSTS,
+        "publisherCA": {"host": host, "pem": ca_pem} if ca_pem else None,
         # On hosts with path exclusions, limit traffic to the preflighted URL.
-        "staticAssets": not re.search(r"\bdisallow\s*:[ \t]*[^\s#]", robots or "", re.I),
+        "staticAssets": unrestricted_paths,
     }
     threading.Thread(target=_run, args=(session, config, finish), name="assisted-listing", daemon=True).start()
     return session.snapshot()
