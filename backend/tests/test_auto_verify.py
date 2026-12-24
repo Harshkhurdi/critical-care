@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from critical_app import auto_verify as worker
 from critical_app.auto_verify_sources import document_route, indian_deadline
+from critical_app.adapters.bilaspur import CPPP as BILASPUR_CPPP
 from critical_app.adapters.gem_corrigenda import AmendmentLookupError
 from critical_app.adapters.types import FetchError
 from critical_app.database import database_engine
@@ -119,9 +120,14 @@ def test_verify_all_counts_and_queues_only_safe_backlog(test_schema, client):
         job(held, "blocked", "CAPTCHA_REQUIRED")
         conn.execute(text("INSERT INTO verification_listing_changes VALUES (:id,clock_timestamp())"), {"id": held})
         mixed = tender(7)
-        prior = job(mixed)
+        protected_original = "https://bidplus-global.gem.gov.in/showbidDocument/12345/DecQ426/0"
+        prior = job(mixed, "partial", "AUTH_REQUIRED")
+        step(prior, "document", protected_original, "blocked", "AUTH_REQUIRED")
         step(prior)
-        step(prior, "document", GEM, "blocked", "AUTH_REQUIRED")
+        step(prior, "gte_status", worker.GTE_LISTING)
+        conn.execute(text("""
+            INSERT INTO scan_hosts(host,block_code) VALUES ('bidplus-global.gem.gov.in','AUTH_REQUIRED')
+        """))
         exhausted = tender(8)
         for _ in range(3):
             step(job(exhausted))
@@ -137,15 +143,24 @@ def test_verify_all_counts_and_queues_only_safe_backlog(test_schema, client):
             VALUES (:job,:id,'delivery_outside','Kerala','Page 1','Delivered to Kerala',:url,'test')
         """), {"job": prior, "id": outside, "url": GEM})
 
+    result = client.get("/verification/jobs", params={"tender_id": str(mixed)})
+    assert result.status_code == 200, result.text
+    assert {stage["kind"]: (stage["reason"], stage["retry_eligible"])
+            for stage in result.json()["recovery_stages"]} == {
+        "document": ("AUTH_REQUIRED", False),
+        "gem_status": ("TRANSIENT_FAILURE", True),
+        "gte_status": ("AUTH_REQUIRED", False),
+    }
+
     result = client.get("/verification/jobs", params={"limit": 1})
     assert result.status_code == 200, result.text
-    assert result.json()["summary"] == {"eligible": 2, "pending": 1, "running": 0}
+    assert result.json()["summary"] == {"eligible": 3, "pending": 1, "running": 0}
     result = client.post("/verification/jobs", json={"action": "verify_eligible", "limit": 1})
     assert result.status_code == 200, result.text
-    assert result.json() == {"eligible": 2, "queued": 1}
+    assert result.json() == {"eligible": 3, "queued": 1}
 
     with database_engine().begin() as conn:
-        assert worker.reconcile_unverified_candidates(conn) == {"eligible": 1, "queued": 1}
+        assert worker.reconcile_unverified_candidates(conn) == {"eligible": 2, "queued": 2}
         assert worker.reconcile_unverified_candidates(conn) == {"eligible": 0, "queued": 0}
         queued = conn.execute(text("""
             SELECT j.tender_id,j.action,j.initialized,s.kind,s.url
@@ -155,12 +170,18 @@ def test_verify_all_counts_and_queues_only_safe_backlog(test_schema, client):
             (pending, "verify", False, None, None),
             (stranded, "verify", False, None, None),
             (retry, "retry_failures", True, "gem_status", worker.gem.LISTING),
+            (mixed, "retry_failures", True, "gem_status", worker.gem.LISTING),
         }
-    assert client.get("/verification/jobs").json()["summary"] == {"eligible": 0, "pending": 3, "running": 0}
+    assert client.get("/verification/jobs").json()["summary"] == {"eligible": 0, "pending": 4, "running": 0}
     assert client.post("/verification/jobs", json={"action": "retry_failures"}).json() == {"eligible": 0, "queued": 0}
     assert client.post("/verification/jobs", json={
         "action": "retry_failures", "tender_id": str(held),
     }).json() == {"eligible": 1, "queued": 1}
+    with database_engine().connect() as conn:
+        assert conn.execute(text("""
+            SELECT s.kind,s.url FROM verification_steps s JOIN verification_jobs j ON j.id=s.job_id
+            WHERE j.tender_id=:id AND j.state='queued'
+        """), {"id": held}).all() == [("gem_status", worker.gem.LISTING)]
 
 
 def run_to_finish(tid):
@@ -177,30 +198,69 @@ def test_job_persists_original_and_consignee_and_blocks_uncertain_status(test_sc
     migrate()
     monkeypatch.setenv("CRITICALCARE_RUNTIME_DIR",str(tmp_path))
     tid=seed()
+    with database_engine().begin() as conn:
+        conn.execute(text("""
+            INSERT INTO source_observations(source_key,listing_url,observation_key,payload,content_hash,tender_id)
+            SELECT source_key,:sibling,observation_key,
+                payload || '{"listed_end_date":"2099-10-24"}'::jsonb,'sibling',tender_id
+            FROM source_observations WHERE tender_id=:id AND listing_url=:challenged
+        """), {"sibling": BILASPUR_CPPP, "id": tid, "challenged": LIST})
     body=pdf(["Bid Number: "+REF,"Item Category: Syringe Pump","Consignee Address: Test Hospital, Punjab",
-              "Closing Date: 24-10-2026","Organisation Name: Test buyer"])
+              "Closing Date: 24-10-2099","Organisation Name: Test buyer"])
     monkeypatch.setattr(worker,"retrieve_document",lambda url:(body,"pdf"))
-    def challenge(*args):
-        raise FetchError("CAPTCHA_REQUIRED","Official form requested a CAPTCHA.")
-    monkeypatch.setattr(worker,"fetch_listing",challenge)
+    listing_calls = []
+
+    def fetch_listing(kind, url, reference):
+        assert (kind, reference) == ("bilaspur_listing", REF)
+        listing_calls.append(url)
+        if url == LIST:
+            raise FetchError("CAPTCHA_REQUIRED", "Official form requested a CAPTCHA.")
+        assert url == BILASPUR_CPPP
+        return [{"reference": REF, "url": BID, "listed_end_date": "2099-10-24", "linked_notices": []}], "a" * 64
+
+    monkeypatch.setattr(worker,"fetch_listing",fetch_listing)
     request=worker.VerificationRequest(tender_id=tid,action="verify")
     assert worker.enqueue(request)=={"eligible":1,"queued":1}
     assert worker.enqueue(request)["queued"]==0
     run_to_finish(tid)
+    assert listing_calls == [LIST, BILASPUR_CPPP]
     with database_engine().connect() as conn:
         row=conn.execute(text("SELECT * FROM tenders WHERE id=:id"),{"id":tid}).mappings().one()
-        assert str(row["deadline_date"])=="2026-10-24" and row["deadline"] is None
+        assert str(row["deadline_date"])=="2099-10-24" and row["deadline"] is None
         assert row["procurement_status"]=="unknown" and row["verification_at"] is None
         assert row["buyer"]=="Test buyer" and row["review_state"]=="confirmed"
         assert conn.exec_driver_sql("SELECT region_key FROM tender_regions").scalar_one()=="punjab"
         assert conn.exec_driver_sql("SELECT count(*) FROM active_tenders").scalar_one()==0
         assert conn.exec_driver_sql("SELECT state FROM verification_jobs").scalar_one()=="partial"
-        assert conn.exec_driver_sql("SELECT block_code FROM scan_hosts").scalar_one()=="CAPTCHA_REQUIRED"
+        assert conn.exec_driver_sql("SELECT host,block_code FROM scan_hosts").one() == ("aiimsbilaspur.edu.in", None)
+        assert conn.exec_driver_sql("""
+            SELECT host,source_key,page_key,url,method,block_code,
+                cleared_at IS NULL AND cooldown_until > clock_timestamp() AS active
+            FROM portal_listing_holds
+        """).all() == [
+            ("aiimsbilaspur.edu.in", "aiims-bilaspur", "verification:bilaspur_listing", LIST, "GET",
+             "CAPTCHA_REQUIRED", True),
+        ]
+        assert set(conn.exec_driver_sql("""
+            SELECT url,state,code FROM verification_steps WHERE kind='bilaspur_listing'
+        """).all()) == {(LIST, "blocked", "CAPTCHA_REQUIRED"), (BILASPUR_CPPP, "complete", None)}
         assert conn.exec_driver_sql("SELECT count(*) FROM verification_evidence").scalar_one()>=5
         assert conn.exec_driver_sql("SELECT provenance FROM tender_documents").scalar_one()=="official_retrieval"
+    assert worker.enqueue(worker.VerificationRequest(tender_id=tid,action="retry_failures")) == {
+        "eligible": 0, "queued": 0,
+    }
     monkeypatch.setattr(worker,"retrieve_document",lambda _:pytest.fail("Re-downloaded completed original"))
-    worker.enqueue(worker.VerificationRequest(tender_id=tid,action="retry_incomplete"))
+    assert worker.enqueue(worker.VerificationRequest(tender_id=tid,action="retry_incomplete")) == {
+        "eligible": 1, "queued": 1,
+    }
     run_to_finish(tid)
+    assert listing_calls == [LIST, BILASPUR_CPPP]
+    with database_engine().connect() as conn:
+        assert conn.execute(text("""
+            SELECT s.state,s.code,s.measured_attempts
+            FROM verification_steps s JOIN verification_jobs j ON j.id=s.job_id
+            WHERE j.action='retry_incomplete' AND s.url=:url
+        """), {"url": LIST}).one() == ("blocked", "CAPTCHA_REQUIRED", 0)
     assert (tmp_path/"documents"/sha256(body).hexdigest()[:2]/sha256(body).hexdigest()).read_bytes()==body
 
 

@@ -69,13 +69,16 @@ def test_regional_previews_select_reviewed_institutions_and_preserve_exact_optio
 def test_preview_and_queued_checkpoints_match_and_show_saved_context(test_schema, client):
     setup_catalog()
     with database_engine().begin() as conn:
-        conn.exec_driver_sql("INSERT INTO scan_hosts(host,block_code) VALUES('bidplus.gem.gov.in','ROBOTS_DENIED')")
+        conn.exec_driver_sql("""
+            INSERT INTO scan_hosts(host,block_code) VALUES
+              ('bidplus.gem.gov.in','ROBOTS_DISALLOWED'),('eproc.punjab.gov.in','ACCESS_DENIED')
+        """)
     plan = preview(client, "punjab")
     sources = {source["key"]: source for source in plan["sources"]}
     gem = sources["gem"]
     held = gem["holds"][0]
     assert (held["host"], held["block_code"], len(held["checkpoints"])) == (
-        "bidplus.gem.gov.in", "ROBOTS_DENIED", gem["starting_pages"],
+        "bidplus.gem.gov.in", "ROBOTS_DISALLOWED", gem["starting_pages"],
     )
     assert gem["revalidated_checkpoints"] == [] and gem["completed_checkpoints"] == []
     assert plan["active_scan"] is None
@@ -90,36 +93,48 @@ def test_preview_and_queued_checkpoints_match_and_show_saved_context(test_schema
         assert {(p["key"], p["url"]) for p in pages} == {
             (p["key"], p["url"]) for p in sources[key]["page_scopes"]
         }
-    assert all(page["status"] == "failed" for page in posted["gem"])
+    assert all(p["status"] == "failed" and p["error_code"] == "ROBOTS_DISALLOWED" for p in posted["gem"])
+    assert all(p["status"] == "failed" and p["error_code"] == "ACCESS_DENIED" for p in posted["punjab-eproc"])
 
     page = posted["hites"][0]
-    allowed = posted["gem"][0]
+    allowed = next(p for p in posted["punjab-eproc"] if p["key"] == "latest-home")
     with database_engine().begin() as conn:
         conn.execute(text("""UPDATE scan_pages SET status='completed',completed_at=now()
             WHERE scan_id=:id AND source_key='hites' AND page_key=:key"""), {"id": UUID(run["id"]), "key": page["key"]})
+        # Only the reviewed NIC listing can be cleared. Even a matching saved review
+        # cannot override a host-wide robots policy.
         conn.execute(text("""
             INSERT INTO portal_route_revalidations(id,host,scan_id,source_key,page_key,url,original_block_code,
                 permission_url,permission_summary,state,checked_at,expires_at,fingerprint)
-            VALUES(gen_random_uuid(),'bidplus.gem.gov.in',:id,'gem',:key,:url,'ROBOTS_DENIED',
-                :url,'Fixture for an exact authorized listing route.','validated',now(),now()+interval '1 hour',repeat('a',64))
-        """), {"id": UUID(run["id"]), "key": allowed["key"], "url": allowed["url"]})
+            SELECT gen_random_uuid(),host,scan_id,source_key,page_key,url,error_code,
+                url,'Fixture for an exact listing review.','validated',now(),now()+interval '1 hour',repeat('a',64)
+            FROM scan_pages WHERE scan_id=:id AND (
+                (source_key='punjab-eproc' AND page_key=:allowed) OR (source_key='gem' AND page_key=:blocked)
+            )
+        """), {"id": UUID(run["id"]), "allowed": allowed["key"], "blocked": posted["gem"][0]["key"]})
 
     updated = preview(client, "punjab")
     assert updated["active_scan"]["id"] == run["id"]
     updated_sources = {source["key"]: source for source in updated["sources"]}
     assert updated_sources["hites"]["completed_checkpoints"][0]["page_key"] == page["key"]
-    assert updated_sources["gem"]["revalidated_checkpoints"] == [
-        {"checkpoint": allowed["key"], "host": "bidplus.gem.gov.in"}
+    assert updated_sources["gem"]["revalidated_checkpoints"] == []
+    assert updated_sources["gem"]["holds"] == gem["holds"]
+    assert updated_sources["punjab-eproc"]["revalidated_checkpoints"] == [
+        {"checkpoint": allowed["key"], "host": "eproc.punjab.gov.in"}
     ]
-    assert allowed["key"] not in updated_sources["gem"]["holds"][0]["checkpoints"]
+    assert set(updated_sources["punjab-eproc"]["holds"][0]["checkpoints"]) == {
+        p["key"] for p in posted["punjab-eproc"] if p["key"] != allowed["key"]
+    }
     latest = client.get("/scans/latest").json()["scan"]
-    source = next(source for source in latest["sources"] if source["key"] == "gem")
-    assert [page["key"] for page in source["pages"] if page["can_retry"]] == [allowed["key"]]
+    assert [(s["key"], p["key"]) for s in latest["sources"] for p in s["pages"] if p["can_retry"]] == [
+        ("punjab-eproc", allowed["key"])
+    ]
     assert client.post(f"/scans/{run['id']}/actions", json={"action": "cancel"}).is_success
     relaunched = client.post("/scans", json={"mode": "comprehensive", "regions": ["punjab"], "plan_key": plan["plan_key"]})
     assert relaunched.is_success, relaunched.text
-    source = next(source for source in relaunched.json()["scan"]["sources"] if source["key"] == "gem")
-    assert [page["key"] for page in source["pages"] if page["status"] == "pending"] == [allowed["key"]]
+    restarted = {s["key"]: s["pages"] for s in relaunched.json()["scan"]["sources"]}
+    assert all(p["status"] == "failed" and p["error_code"] == "ROBOTS_DISALLOWED" for p in restarted["gem"])
+    assert [p["key"] for p in restarted["punjab-eproc"] if p["status"] == "pending"] == [allowed["key"]]
 
 
 def test_preview_preserves_quick_standard_deep_and_unscoped_comprehensive(test_schema, client):

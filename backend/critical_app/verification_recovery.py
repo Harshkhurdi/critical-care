@@ -14,16 +14,18 @@ from critical_app.adapters.nic_chamba import SOURCE_URL as CHAMBA_LISTING
 from critical_app.adapters.types import FetchError
 from critical_app.auto_verify_sources import (
     AUTOMATIC_SOURCES, BILASPUR_LISTINGS, INSTITUTION_LISTINGS, JAMMU_LISTINGS,
-    RISHIKESH_LISTINGS, document_route, hll_lookup_unit, hll_position,
+    REGIONAL_INSTITUTION_LISTINGS, RISHIKESH_LISTINGS, document_route, hll_lookup_unit, hll_position,
+    institution_listing_page,
 )
 from critical_app.gte_deadlines import gte_deadline_conflicts
-from critical_app.portal_route_policy import HLL_REGISTER_KEY_PREFIX, operation_hold_keys
+from critical_app.portal_route_policy import HLL_REGISTER_KEY_PREFIX, blocked_resource_sql, operation_hold_keys
+from critical_app.source_capabilities import DIRECT_OPT_IN_SOURCES
 
 TRANSIENT = (
     "NETWORK_ERROR", "NETWORK_TIMEOUT", "TIMEOUT", "RATE_LIMITED", "TLS_VERIFICATION_FAILED",
     "CONNECTION_ERROR", "DNS_FAILURE", "SOURCE_UNAVAILABLE", "PERSISTENCE_ERROR",
 )
-HUMAN = ("CAPTCHA_REQUIRED", "AUTH_REQUIRED", "ACCESS_DENIED", "ROBOTS_DISALLOWED", "ROBOTS_UNVERIFIED")
+HUMAN = ("CAPTCHA_REQUIRED", "AUTH_REQUIRED", "ACCESS_DENIED", "LEGAL_ACCESS_DENIED", "ROBOTS_DISALLOWED", "ROBOTS_UNVERIFIED")
 MAX_RETRY_ATTEMPTS = 3
 RECORD_HOLDS = (
     "PAUSED", "OPERATOR_HOLD", "CANCELLED", "EXCLUDED", "INSTITUTION_EXCLUDED",
@@ -146,6 +148,13 @@ PORTALS_AVAILABLE_SQL = """
 
 # The full verification path checks every publisher. Recovery can instead run
 # exact, independent stages. A restriction on one host stays on that host.
+# A review decision applies to every recovery stage, including original URLs
+# synthesized from observations after a status-only job ends.
+LATEST_MANUAL_REVIEW_SQL = """
+    (SELECT m.decision FROM manual_review_decisions m
+     WHERE m.tender_id=t.id ORDER BY m.id DESC LIMIT 1)
+"""
+
 LATEST_JOB_SQL = """
     LEFT JOIN LATERAL (
         SELECT j.id,j.state,j.error_code,j.created_at FROM verification_jobs j
@@ -155,7 +164,7 @@ LATEST_JOB_SQL = """
 
 RECOVERY_CONTEXT = f"""
     WITH attempts AS (
-        SELECT j.tender_id,s.kind,s.url,s.state,s.code,s.continuation,j.state AS job_state,j.id AS job_id,s.id AS step_id,
+        SELECT j.tender_id,s.kind,s.url,s.state,s.code,s.continuation,j.action,j.state AS job_state,j.id AS job_id,s.id AS step_id,
             count(*) FILTER (WHERE s.code=ANY(:transient)) OVER (
                 PARTITION BY j.tender_id,s.kind,s.url) AS transient_attempts
         FROM verification_steps s JOIN verification_jobs j ON j.id=s.job_id
@@ -182,6 +191,7 @@ RECOVERY_CONTEXT = f"""
     )
     SELECT t.id,t.url,t.source_key,coalesce(t.verified_reference,t.official_id) AS reference,
         latest.id AS job_id,latest.state AS job_state,latest.error_code,
+        {LATEST_MANUAL_REVIEW_SQL} AS manual_decision,
         t.review_state='excluded' OR NOT {JAMMU_RECORD_ENABLED} AS excluded,
         (official_terminal.status IS NOT NULL OR t.procurement_status IN ('cancelled','withdrawn')) AS terminal,
         ({RECOVERY_WINDOW_SQL}) AND NOT coalesce(t.deadline_verified AND t.deadline<=now(),false) AS current_window,
@@ -262,7 +272,93 @@ def stage_publisher(kind, url, observation_sources, canonical_source, canonical_
 def restricted_publishers(conn):
     return set(conn.execute(text("""
         SELECT key FROM sources WHERE status IN ('user_disabled','permission_required','manual_only')
-    """)).scalars())
+          OR (key=ANY(:opt_in) AND NOT direct_opt_in)
+    """), {"opt_in": list(DIRECT_OPT_IN_SOURCES)}).scalars())
+
+
+def stale_refresh_eligible(tender, *, recovered_clock=False):
+    """Use the same effective decisions, conflicts and candidate lines as the register."""
+    return (
+        tender.primary_disposition in {"verified_active", "likely_active", "awaiting_verification"}
+        and (tender.official_status == "open" or tender.effective_procurement_status == "likely_active"
+             or (recovered_clock and tender.official_status == "unknown"))
+        and tender.deadline_verification == "exact" and tender.deadline is not None and tender.deadline > tender.evaluated_at
+        and not {"extraction_failed", "legal_or_amendment_hold", "portal_blocked"}.intersection(tender.active_gaps)
+        and not tender.legal_holds
+        and bool(tender.confirmed_category_keys or tender.candidate_category_keys)
+        and bool(gem.BID_NUMBER.fullmatch(tender.id)) and "/B/" in tender.id
+    )
+
+
+def stale_refresh_candidates(conn, *, tender_id, publishers):
+    """Only the exact GeM ongoing check can renew an open status automatically."""
+    from critical_app.overview import read_tender_register
+    from critical_app.overview_adjudication import (
+        DISABLED_OR_MANUAL_SOURCE_STATUSES, EXTERNAL_BLOCK_CODES, HUMAN_REVIEW_CODES,
+    )
+
+    key, url, method = verification_operation("gem_status", gem.LISTING, None)
+    hold = blocked_resource_sql(host=":host", url=":url", method=":method",
+                                page_key=":page_key", source_key="'gem'")
+    # A replay can supply an exact time for a date-only bid. That invalidates
+    # the old open decision. Request a new check once, never copy its timestamp.
+    candidates = dict(conn.execute(text(f"""
+        SELECT t.id, (t.verification_at IS NULL AND EXISTS (
+            SELECT FROM verification_jobs j JOIN verification_steps s ON s.job_id=j.id
+            JOIN verification_evidence clock ON clock.job_id=j.id AND clock.tender_id=t.id
+                AND clock.document_hash=s.digest AND clock.source_url=s.url
+            JOIN tender_documents d ON d.tender_id=t.id AND d.digest=s.digest AND d.source_url=s.url
+            WHERE j.tender_id=t.id AND j.action='reprocess_saved' AND j.id>coalesce(latest.id,0)
+              AND j.state IN ('complete','partial') AND j.error_code IS NULL
+              AND d.provenance='official_retrieval' AND s.kind='document' AND s.state='complete'
+              AND clock.field='original_deadline'
+              AND clock.value=to_char(t.deadline AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI:SS') || '+05:30'
+              AND EXISTS (SELECT FROM verification_evidence ref WHERE ref.job_id=j.id
+                  AND ref.field='bid_reference' AND ref.document_hash=s.digest AND ref.source_url=s.url
+                  AND upper(ref.value)=upper(coalesce(t.verified_reference,t.official_id)))
+        )) AS recovered_clock
+        FROM tenders t JOIN sources src ON src.key=t.source_key
+        JOIN sources publisher ON publisher.key='gem'
+        {LATEST_JOB_SQL}
+        WHERE (CAST(:tender AS uuid) IS NULL OR t.id=:tender)
+          AND t.review_state<>'excluded' AND {JAMMU_RECORD_ENABLED}
+          AND t.procurement_status IN ('open','unknown') AND NOT t.auto_verification_conflict
+          AND t.deadline_verified AND t.deadline>now()
+          AND (t.verification_at IS NULL OR t.verification_at<now()-interval '6 days')
+          AND (t.source_key=ANY(:publishers) OR EXISTS (
+              SELECT FROM source_observations o WHERE o.tender_id=t.id AND o.source_key='gem'))
+          AND src.status<>ALL(:disabled) AND publisher.status<>ALL(:disabled)
+          AND (src.key<>ALL(:opt_in) OR src.direct_opt_in)
+          AND (publisher.key<>ALL(:opt_in) OR publisher.direct_opt_in)
+          AND NOT EXISTS (SELECT FROM scan_hosts h WHERE h.host=:host AND
+              (h.block_code IS NOT NULL OR h.next_allowed>now() OR h.lease_until>now()))
+          AND {hold} IS NULL
+          AND NOT EXISTS (SELECT FROM manual_review_decisions m WHERE m.tender_id=t.id)
+          AND NOT EXISTS (SELECT FROM tender_verifications v WHERE v.tender_id=t.id)
+          AND NOT EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=t.id AND (
+              j.state IN ('queued','running') OR (j.action<>'reprocess_saved'
+                  AND coalesce(j.finished_at,j.created_at)>=now()-interval '12 hours')))
+          AND latest.state IS DISTINCT FROM 'blocked' AND coalesce(latest.error_code,'')<>ALL(:holds)
+          AND NOT EXISTS (SELECT FROM verification_steps s WHERE s.job_id=latest.id AND s.code=ANY(:holds))
+          AND NOT EXISTS (
+              SELECT FROM verification_jobs j JOIN verification_steps s ON s.job_id=j.id
+              WHERE j.tender_id=t.id AND s.kind='gem_status' AND (
+                  s.code=ANY(:transient) OR (j.action IN ('recheck_status','refresh_stale') AND s.state IN ('partial','failed','blocked')
+                    AND (t.verification_at IS NULL OR j.created_at>=t.verification_at)))
+              GROUP BY j.tender_id HAVING count(*)>=:attempts)
+    """), {
+        "tender": tender_id, "publishers": list(publishers), "opt_in": list(DIRECT_OPT_IN_SOURCES),
+        "disabled": list(DISABLED_OR_MANUAL_SOURCE_STATUSES), "page_key": key, "host": route_host(url),
+        "url": url, "method": method, "transient": list(TRANSIENT), "attempts": MAX_RETRY_ATTEMPTS,
+        "holds": list((set(HOLD_CODES) | HUMAN_REVIEW_CODES | EXTERNAL_BLOCK_CODES | {"USER_DISABLED"})
+                      - {"EXTRACTION_FAILED"}),
+    }).all())
+    if not candidates:
+        return []
+    # The register orders the earliest exact closing first and rejects unresolved
+    # legal checks, terminal evidence, GTE conflicts and out-of-scope records.
+    return [t.key for t in read_tender_register(conn, ids=list(candidates))
+            if stale_refresh_eligible(t, recovered_clock=candidates[t.key])]
 
 
 def observed_route_publishers(conn, tender_id, urls):
@@ -293,6 +389,8 @@ def reviewed_stage(kind, url):
         return bool(document_route(url))
     if kind == "hll_listing":
         return bool(hll_position(url))
+    if kind in REGIONAL_INSTITUTION_LISTINGS:
+        return institution_listing_page(kind, url) is not None
     return url in {
         "gem_status": (gem.LISTING,), "gte_status": (GTE_LISTING,), "gem_cancellation": (gem.LISTING,),
         "ra_status": (gem.LISTING,), "chamba_submission": (CHAMBA_LISTING,),
@@ -308,6 +406,12 @@ def verification_operation(kind, url, reference, continuation=None, *, allow_exp
         unit_key, url = hll_lookup_unit(url, reference, continuation, allow_expired=allow_expired)
         if unit_key.startswith(HLL_REGISTER_KEY_PREFIX):
             key = unit_key
+    elif kind in REGIONAL_INSTITUTION_LISTINGS:
+        page = institution_listing_page(kind, url)
+        if page is None:
+            raise FetchError("UNSUPPORTED_ROUTE", "The regional listing is outside the reviewed scope.")
+        # Listing scans and verification GETs must share the same exact hold.
+        key = page.key
     method = "POST" if kind in {"gem_status", "gte_status", "ra_status", "gem_cancellation"} else "GET"
     return key, url, method
 
@@ -325,6 +429,8 @@ def record_barrier(row, *, targeted):
         return "IN_PROGRESS", "Wait for the current verification job to finish."
     if row["terminal"] or not row["current_window"] and not row["changed"]:
         return "CLOSED_OR_EXPIRED", "Retain the historical evidence. Check for an official reopening."
+    if row["manual_decision"] in {"review", "exclude"}:
+        return "OPERATOR_HOLD", "Resolve the operator's review decision before resuming recovery."
     if row["error_code"] in RECORD_HOLDS:
         return row["error_code"], "Resolve the record-level hold before resuming automatic recovery."
     if targeted:
@@ -363,6 +469,8 @@ def stage_outcome(row, step, *, barrier, block_code, cooldown, legal, targeted, 
         return False, block_code, "Wait for this access hold or use a permitted publication or manual import."
     if host in cooldown:
         return False, "COOLDOWN", "Wait for the publisher's request interval to elapse."
+    if step.get("action") == "refresh_stale":
+        return False, "REFRESH_PENDING", "The scheduled refresh will recheck eligibility and the retry interval."
     if not targeted and kind in {"gem_cancellation", "ra_status"}:
         return False, "SPECIAL_LEGAL_STAGE", "Use the dedicated exact-reference legal review."
     if not targeted and legal and (kind != "document" or url in (row["pending_urls"] or [])):
@@ -400,7 +508,8 @@ def recovery_plan(conn, tender_id=None, *, fresh_only=False, include_unreached=F
             cleared_at IS NULL AND cooldown_until>clock_timestamp() AS held
         FROM portal_listing_holds WHERE starts_with(page_key,'verification:')
             OR (source_key='hll' AND method='GET' AND starts_with(page_key,'{HLL_REGISTER_KEY_PREFIX}'))
-    """)).mappings()
+            OR (source_key=ANY(:regional_sources) AND method='GET')
+    """), {"regional_sources": list(REGIONAL_INSTITUTION_LISTINGS.values())}).mappings()
     scoped = {(r["host"], r["source_key"], r["page_key"], r["url"], r["method"]): r for r in route_gates}
     restricted = restricted_publishers(conn)
     rows = conn.execute(text(RECOVERY_CONTEXT), {
@@ -572,6 +681,7 @@ def gap_report(conn, *, previous_institution_policy=False):
             SELECT tender_id,
                 bool_or(field IN ('buyer','buyer_name','organization')) AS buyer_confirmed,
                 bool_or(field='delivery_address') AS consignee_confirmed,
+                bool_or(field='buyer_clarification') AS buyer_clarification,
                 max(id) FILTER (WHERE field IN ('gem_corrigendum_result','effective_amendment_date')) AS amendment_ok,
                 max(id) FILTER (WHERE field='gem_corrigendum_pending') AS amendment_pending
             FROM verification_evidence GROUP BY tender_id
@@ -601,9 +711,8 @@ def gap_report(conn, *, previous_institution_policy=False):
             (t.deadline_verified AND coalesce(t.deadline>now(),false)) AS exact_future_deadline,
             CASE WHEN t.deadline_verified THEN t.deadline>now()
                  WHEN t.deadline_date<(now() AT TIME ZONE 'Asia/Kolkata')::date THEN false END AS deadline_future,
-            (SELECT e.value FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='gte_listed_end'
-                ORDER BY e.observed_at DESC,e.id DESC LIMIT 1) AS gte_listed_end,
-            coalesce(t.verification_at>=now()-interval '7 days',false) AS status_fresh,
+            (SELECT g.value FROM effective_gte_closings g WHERE g.tender_id=t.id) AS gte_listed_end,
+            coalesce(t.verification_at BETWEEN now()-interval '7 days' AND now(),false) AS status_fresh,
             CASE WHEN EXISTS (SELECT FROM pending_tender_legal_review p WHERE p.tender_id=t.id AND p.kind='amendment')
                     THEN 'unresolved' WHEN e.amendment_ok IS NOT NULL THEN 'checked' ELSE 'unknown' END AS amendments,
             ARRAY(SELECT p.url FROM pending_tender_legal_review p WHERE p.tender_id=t.id AND p.url LIKE 'https://%'
@@ -611,7 +720,9 @@ def gap_report(conn, *, previous_institution_policy=False):
             (t.auto_verification_conflict OR EXISTS (
                 SELECT FROM applicable_submission_windows w WHERE w.tender_id=t.id AND w.closes_at<>t.deadline
              )) AS contradictory_evidence,
-            EXISTS (SELECT FROM unresolved_verification_legal_stages l WHERE l.tender_id=t.id) AS unresolved_legal_stage,
+            (coalesce(e.buyer_clarification,false) OR EXISTS (
+                SELECT FROM unresolved_verification_legal_stages l WHERE l.tender_id=t.id
+            )) AS unresolved_legal_stage,
             a.id IS NOT NULL AS verified_active,
             latest.state AS latest_job_state,latest.error_code AS latest_error
         FROM tenders t LEFT JOIN evidence e ON e.tender_id=t.id LEFT JOIN history h ON h.tender_id=t.id
@@ -645,6 +756,8 @@ def gap_report(conn, *, previous_institution_policy=False):
             ("official_open_status", row["procurement_status"] == "open"), ("fresh_status", row["status_fresh"]),
             ("consistent_evidence", not row["contradictory_evidence"]),
         ) if not met]
+        if row["equipment"] and row["review_state"] != "confirmed":
+            row["missing_active_requirements"].append("equipment_review")
         if row["equipment"] and row["geography"] == "target" and not row["equipment_destination_match"]:
             row["missing_active_requirements"].append("equipment_destination_match")
         if row["pending_official_links"] or row["amendments"] == "unresolved" or row["unresolved_legal_stage"]:

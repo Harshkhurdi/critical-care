@@ -1,6 +1,5 @@
 from functools import cache
 from importlib.util import find_spec
-import os
 from pathlib import Path
 from typing import Literal
 
@@ -67,6 +66,25 @@ def schema_ready(conn: Connection) -> bool:
         return False
     revisions = set(conn.execute(text("SELECT version_num FROM alembic_version")).scalars())
     return revisions == migration_heads()
+
+
+def ocr_readiness() -> Check:
+    if find_spec("pymupdf") is None:
+        return Check(name="Local OCR", status="warning", detail="The local PDF parser is unavailable.")
+
+    from critical_app.attachment_ocr import bilingual_ocr_ready, local_language_data
+
+    _, languages = local_language_data()
+    if "eng" not in languages:
+        return Check(name="Local OCR", status="warning", detail="English OCR language data is unavailable.")
+    if "hin" in languages and not bilingual_ocr_ready():
+        return Check(name="Local OCR", status="warning",
+                     detail="The English and Hindi OCR models could not both be loaded. Bilingual replay is paused.")
+    detail = (
+        "English and Hindi OCR language data are installed." if "hin" in languages else
+        "English OCR language data is installed. Hindi data is unavailable in the selected OCR directory."
+    )
+    return Check(name="Local OCR", status="ready", detail=detail)
 
 
 def health_report() -> Health:
@@ -150,12 +168,7 @@ def health_report() -> Health:
     checks.append(Check(name="Document processing", status="warning" if missing else "ready",
                         detail=f"Missing local parsers: {', '.join(missing)}." if missing else
                         "Local PDF, HTML, CSV, XLS and XLSX extraction libraries are available."))
-    prefix = os.environ.get("TESSDATA_PREFIX")
-    locations = [prefix] if prefix else ["/opt/homebrew/share/tessdata", "/usr/local/share/tessdata"]
-    ocr = not missing and any((Path(folder) / "eng.traineddata").is_file() for folder in locations)
-    checks.append(Check(name="Local OCR", status="ready" if ocr else "warning",
-                        detail="English OCR language data is installed." if ocr else
-                        "English OCR language data or the PDF parser is unavailable."))
+    checks.append(ocr_readiness())
     data_available = db.status == schema.status == "ready"
     worker_ready = data_available and worker.status == "ready"
     scanning = ("unavailable" if not worker_ready or not any_available_adapter

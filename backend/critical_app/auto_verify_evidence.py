@@ -41,6 +41,8 @@ from critical_app.submission_windows import record_submission_window
 
 
 def evidence(conn, job, field, value, location, excerpt, url, digest=None, observed_at=None):
+    # A parser rerun is not a new publisher observation.
+    observed_at = job.get("original_observed_at", observed_at)
     conn.execute(text("""
         INSERT INTO verification_evidence(job_id,tender_id,field,value,location,excerpt,source_url,
             document_hash,parser_version,observed_at)
@@ -128,14 +130,17 @@ def explicit_deadline(conn, job, tender, date_field, url, digest, amendment_date
         return False
     evidence(conn, job, "amended_deadline" if amendment_date else "original_deadline", exact or day,
              date_field["location"], date_field["value"], url, digest)
+    previous_day, previous_exact = tender["deadline_date"], tender["deadline"]
+    compatible = (day == previous_day and (not exact or not previous_exact or exact == previous_exact))
     if tender["manual_legal"]:
-        if not published or tender["manual_status"] != "open" or tender["procurement_status"] in {"closed","cancelled","withdrawn"}:
+        if (job.get("action") == "reprocess_saved" or not published or tender["manual_status"] != "open"
+                or tender["procurement_status"] in {"closed","cancelled","withdrawn"}):
             return True
         order = publication_order(published, tender["manual_checked_at"])
         if order < 0:
             return True
         if order == 0:
-            if day != tender["deadline_date"] or exact != tender["deadline"]:
+            if not compatible:
                 mark_conflict(conn, job, "The revised deadline and operator check cannot be ordered.", url, digest)
                 return False
             return True
@@ -151,11 +156,12 @@ def explicit_deadline(conn, job, tender, date_field, url, digest, amendment_date
                 both_exact = len(prior) > 10 and len(current_stamp) > 10
                 if both_exact and prior > current_stamp:
                     return True
-                if (not both_exact or prior == current_stamp) and (
-                    day != tender["deadline_date"] or exact != tender["deadline"]
-                ):
-                    mark_conflict(conn, job, "The order of amendments with conflicting deadlines is unresolved.", url, digest)
-                    return False
+                if not both_exact or prior == current_stamp:
+                    if not compatible:
+                        mark_conflict(conn, job, "The order of amendments with conflicting deadlines is unresolved.", url, digest)
+                        return False
+                    if previous_exact and not exact:
+                        return True
         evidence(conn, job, "effective_amendment_date", published.isoformat(), amendment_date["location"],
                  amendment_date["value"], url, digest)
     elif conn.scalar(text("""
@@ -168,7 +174,6 @@ def explicit_deadline(conn, job, tender, date_field, url, digest, amendment_date
         return False
     elif tender["deadline_verified"] and exact is None:
         return True
-    previous_day, previous_exact = tender["deadline_date"], tender["deadline"]
     if published and previous_day and (day > previous_day or (
         day == previous_day and exact and previous_exact and exact > previous_exact
     )):
@@ -189,6 +194,10 @@ def explicit_terminal(conn, job, tender, status, dated, identity_matches, url, d
     if not published or not identity_matches:
         return False
     current = tender["procurement_status"]
+    if job.get("action") == "reprocess_saved":
+        # Never refresh a status check from a local copy. A newly detected terminal
+        # notice needs an independent legal check before changing an earlier decision.
+        return current == status and bool(tender["verification_at"])
     if tender["manual_legal"]:
         if current == status:
             return True
@@ -344,6 +353,14 @@ def persist_hites_lots(conn, job, tender, step, findings, digest, observed_at):
 
 
 def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, schedule_related=None, observed_at=None):
+    if job["action"] == "reprocess_saved":
+        observed_at = conn.scalar(text("""
+            SELECT imported_at FROM tender_documents WHERE tender_id=:id AND digest=:digest
+                AND source_url=:url AND provenance='official_retrieval'
+        """), {"id": tender["id"], "digest": digest, "url": step["url"]})
+        if not observed_at or read_protected_original(digest) != blob:
+            return "partial", "DOCUMENT_ERROR", "The saved official original could not be verified for this tender and URL."
+        job = {**job, "original_observed_at": observed_at}
     findings = without_package_binding(findings)
     reviewed = matching_reviewed_original(tender, step, digest)
     if kind != "pdf":
@@ -460,10 +477,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     filename = unquote(PurePosixPath(urlsplit(url).path).name)[:160]
     if not filename.lower().endswith("."+kind):
         filename += "."+kind
-    if job["action"] == "reprocess_saved":
-        if read_protected_original(digest) != blob:
-            return "partial", "DOCUMENT_ERROR", "The saved original could not be verified by checksum."
-    else:
+    if job["action"] != "reprocess_saved":
         keep_original(document_path(digest), blob)
     extraction_failed = any("extraction failed" in note.casefold() or note.startswith(("OCR failed", "OCR was paused"))
                             for note in findings["notes"])
@@ -539,7 +553,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     if findings.get("review_required") or any(n.startswith("Conflicting values for") for n in findings["notes"]):
         mark_conflict(conn, job, "The document contains conflicting labeled fields.", url, digest)
         return "partial","FIELD_CONFLICT","Conflicting document fields require review."
-    if any("extraction failed" in note.lower() for note in findings["notes"]):
+    if extraction_failed:
         return "partial", "EXTRACTION_FAILED", "The official document was retained, but extraction failed."
     if attachment and job["action"] == "reprocess_saved":
         return "partial", "MATERIAL_AMENDMENT_REVIEW", "Matched attachment fields retained. Review the exact terms and dates before changing legal status."
@@ -555,10 +569,19 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         return "partial", "RA_STAGE_UNVERIFIED", "The official reverse-auction schedule and parent bid are recorded. The effective auction stage and supplier eligibility require separate evidence."
     if BID_NUMBER.fullmatch(expected) and "/R/" in expected:
         return "partial", "RA_STAGE_UNVERIFIED", "This reverse-auction document needs a separate stage and eligibility check."
-    if job["action"] == "reprocess_saved" and tender["auto_verification_conflict"]:
+    if (job["action"] == "reprocess_saved" and tender["auto_verification_conflict"]
+            and reference == expected and not findings["notes"] and fields.get("submission_deadline")
+            and not tender["manual_legal"] and not tender["manual_review"]):
         extraction_conflict = "The document contains conflicting labeled fields."
         if conn.scalar(text("""SELECT EXISTS(SELECT FROM verification_evidence WHERE tender_id=:id
-            AND field='conflict' AND value=:conflict AND document_hash=:digest)"""),
+            AND field='conflict' AND value=:conflict AND document_hash=:digest)
+            AND EXISTS (SELECT FROM verification_evidence note WHERE note.tender_id=:id
+                AND note.document_hash=:digest AND note.field='extraction_note'
+                AND note.value='Conflicting values for submission_deadline in the same document.')
+            AND NOT EXISTS (SELECT FROM verification_evidence note WHERE note.tender_id=:id
+                AND note.document_hash=:digest AND note.field='extraction_note'
+                AND note.value LIKE 'Conflicting values%'
+                AND note.value<>'Conflicting values for submission_deadline in the same document.')"""),
             {"id":tender["id"],"conflict":extraction_conflict,"digest":digest}):
             evidence(conn,job,"resolved_extraction_conflict",digest,"Saved original review",
                      "The updated parser confirmed the same original without conflicting labels.",url,digest)
@@ -663,6 +686,10 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         delivery_url, delivery_digest = destination.get("evidence_url", url), destination.get("evidence_digest", digest)
         excerpt = destination.get("excerpt") or address
         evidence(conn,job,"delivery_address",address,location,excerpt,delivery_url,delivery_digest)
+        if destination.get("item_binding") == "single_purchase":
+            evidence(conn, job, "delivery_item_binding", destination["item_description"], location,
+                     f"Only purchase line ({destination['item_location']}) and only delivery destination: {excerpt}",
+                     delivery_url, delivery_digest)
         geography = (DeliveryGeography(**destination["geography"]) if destination.get("geography")
                      else classify_delivery(address, value("office")))
         region = geography.region_key
@@ -714,9 +741,13 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         conn.execute(text("""UPDATE tender_items SET classification='review',quantity=NULL,quantity_unit=NULL
             WHERE tender_id=:id AND item_key LIKE :prefix AND classification='confirmed' AND NOT (item_key=ANY(:keys))"""),
             {"id": tender["id"], "prefix": f"doc:{digest}:%", "keys": current_keys})
-    if findings["items"] and not tender["manual_review"] and not other:
-        conn.execute(text("UPDATE tenders SET review_state='confirmed' WHERE id=:id AND review_state='review'"),
-                     {"id":tender["id"]})
+    if not tender["manual_review"] and not other and (findings["items"] or job["action"] == "reprocess_saved"):
+        # An excluded line may reject the upsert above. Derive the review decision
+        # from the actual retained lines, and retract obsolete automatic confirmations.
+        conn.execute(text("""UPDATE tenders SET review_state=CASE
+            WHEN EXISTS (SELECT FROM tender_items WHERE tender_id=:id AND classification='confirmed')
+            THEN 'confirmed' ELSE 'review' END
+            WHERE id=:id AND review_state<>'excluded'"""), {"id":tender["id"]})
     if other and findings["items"] and not tender["manual_review"]:
         mark_conflict(conn, job, "Multiple original versions contain purchased items. Check line and quantity changes.",url,digest)
     if terminal and not terminal_verified:

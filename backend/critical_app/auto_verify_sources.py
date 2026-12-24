@@ -8,7 +8,8 @@ import re
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from critical_app.adapters import gem
+from critical_app.adapters import ADAPTERS, gem, skims
+from critical_app.adapters.amritsar import amritsar_document_url
 from critical_app.adapters.haryana_bps import document_route as bps_document
 from critical_app.adapters.punjab_bfuhs import document_route as bfuhs_document
 from critical_app.adapters.himalayan_institutions import document_route as himalayan_document
@@ -41,6 +42,7 @@ from critical_app.adapters.listings import stable_hash
 from critical_app.adapters.public_http import HTML_LIMIT, check_robots, has_captcha, public_get
 from critical_app.adapters.punjab_institutions import ICMR, NHM, PATIALA, document_route as punjab_document_route
 from critical_app.adapters.rishikesh import LISTING as RISHIKESH_LISTING, RishikeshAdapter, document_url as rishikesh_document
+from critical_app.adapters.regional_notices import regional_document
 from critical_app.adapters.shkm import SOURCE as SHKM_SOURCE, shkm_document
 from critical_app.adapters.types import FetchError
 from critical_app.amendment_documents import UPLOAD_HOST, upload_reference
@@ -53,17 +55,30 @@ HLL_LISTINGS = {page.url: page for page in HLLAdapter().pages}
 JAMMU_LISTINGS = {page.url: page for page in JAMMU_PAGES}
 RISHIKESH_LISTINGS = {page.url: page for page in RishikeshAdapter().plan_deep()}
 BILASPUR = {"aiimsbilaspur.edu.in", "www.aiimsbilaspur.edu.in"}
+REGIONAL_INSTITUTION_LISTINGS = {
+    "skims_listing": "skims",
+    "hmscl_listing": "hmscl",
+    "amritsar_listing": "gmc-amritsar",
+    "garhwal_listing": "gmc-srinagar-garhwal",
+    "gmsh_listing": "gmsh-sector16",
+    "nerchowk_listing": "slbsgmch-nerchowk",
+}
+_REGIONAL_PAGES = {
+    kind: {page.url: page for page in (ADAPTERS[source].plan_deep() if source == "skims" else ADAPTERS[source].plan())}
+    for kind, source in REGIONAL_INSTITUTION_LISTINGS.items()
+}
 INSTITUTION_LISTINGS = {
     "bilaspur_listing": "aiims-bilaspur",
     "rishikesh_listing": "aiims-rishikesh",
     "hll_listing": "hll",
     "jammu_listing": JAMMU_SOURCE,
+    **REGIONAL_INSTITUTION_LISTINGS,
 }
-AUTOMATIC_SOURCES = tuple(source for source in (
+AUTOMATIC_SOURCES = tuple(dict.fromkeys(source for source in (
     "bps-gmc", "bfuhs", "rpgmc-tanda", "hnbumu",
     "gem", "gem-global", JAMMU_SOURCE, HITES_SOURCE, *NORTH_INSTITUTION_ADAPTERS, *INSTITUTION_LISTINGS.values(), UHSR_SOURCE, IGMC_SOURCE, CHAMBA_SOURCE, SHKM_SOURCE,
     JKMSCL_SOURCE, KCGMC_SOURCE, ICMR, PATIALA, NHM,
-) if source != JAMMU_SOURCE or DIRECT_JAMMU_AUTOMATION_ENABLED)
+) if source != JAMMU_SOURCE or DIRECT_JAMMU_AUTOMATION_ENABLED))
 MIME = {"pdf": "application/pdf", "html": "text/html", "htm": "text/html", "csv": "text/csv",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "xls": "application/vnd.ms-excel"}
@@ -84,6 +99,12 @@ def document_route(value):
             return route
         if route := hites_document(value) or north_document(value):
             return route
+        if route := regional_document(value):
+            return route
+        if url.netloc == "www.gmc.edu.in" and (link := amritsar_document_url(value)):
+            return link, "pdf"
+        if url.netloc == "skims.ac.in" and (link := skims.document_url(value)):
+            return link, "pdf"
         if url.netloc == UPLOAD_HOST:
             return (value, "pdf") if upload_reference(value) else None
         if url.netloc in {"www.icmr.gov.in", "tenders.gmcpatiala.edu.in", "nhm.punjab.gov.in"}:
@@ -158,6 +179,16 @@ def _hll_reference_matches(notice, expected):
         year, number = short.groups()
         return expected in {f"GEM/{year}/B/{number}", f"GEM/{year}/R/{number}"}
     return False
+
+
+def institution_listing_page(kind, url):
+    """Map exactly the registered first-party verification GETs."""
+    return _REGIONAL_PAGES.get(kind, {}).get(url)
+
+
+def institution_listing_kind(source, url):
+    return next((kind for kind, publisher in REGIONAL_INSTITUTION_LISTINGS.items()
+                 if source == publisher and institution_listing_page(kind, url)), None)
 
 
 def _enrich_hll_notice(notice):
@@ -325,6 +356,22 @@ def advance_hll_listing(url, reference, continuation=None):
 
 
 def fetch_listing(kind, url, reference):
+    if page := institution_listing_page(kind, url):
+        if kind == "skims_listing":
+            # The discovery adapter also opens linked articles. This operation
+            # is scoped to a single register page and its saved route hold.
+            check_robots(url, skims.ROBOTS)
+            body = public_get(url, content_type="text/html", limit=HTML_LIMIT)
+            try:
+                html = body.decode("utf-8-sig")
+                if has_captcha(html):
+                    raise FetchError("CAPTCHA_REQUIRED", "The SKIMS register requires human verification.")
+                notices, _, _ = skims.read_listing(html, page)
+            except ValueError:
+                raise FetchError("PARSE_ERROR", "The SKIMS register did not match the reviewed listing.") from None
+            return notices, sha256(body).hexdigest()
+        result = ADAPTERS[REGIONAL_INSTITUTION_LISTINGS[kind]].fetch(page)
+        return result.data, result.content_fingerprint
     if kind == "jammu_listing" and url in JAMMU_LISTINGS:
         if not DIRECT_JAMMU_AUTOMATION_ENABLED:
             raise FetchError("USER_DISABLED", "Direct AIIMS Jammu retrieval is disabled. Use an independently permitted issuer route.")

@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from critical_app.database import database_engine
 from critical_app.auto_verify import router as auto_verify_router
 from critical_app.attachments import router as attachments_router
+from critical_app.canary_health import router as canary_health_router
 from critical_app.documents import router as documents_router
 from critical_app.operations import router as operations_router
 from critical_app.evidence import router as evidence_router
@@ -22,6 +23,7 @@ from critical_app.coverage_matrix import router as coverage_matrix_router
 from critical_app.scans import (ScanConflict, ScanMissing, assistance_action, assistance_tasks, mode_options,
                                 read_scan, regional_scan_plan, scan_action, scan_history, scan_report, start_scan, transaction)
 from critical_app.overview import Overview, read_overview
+from critical_app.overview_summary import OverviewSummary, read_overview_summary
 from critical_app.portal_holds import router as portal_holds_router
 from critical_app.readiness import Health, health_report, schema_ready
 from critical_app.register import router as register_router
@@ -48,6 +50,7 @@ app.include_router(auto_verify_router)
 app.include_router(attachments_router)
 app.include_router(insights_router)
 app.include_router(coverage_matrix_router)
+app.include_router(canary_health_router)
 app.include_router(register_router)
 app.include_router(schedule_router)
 app.include_router(standalone_import_router)
@@ -73,6 +76,19 @@ def overview() -> Overview:
                 if not schema_ready(conn):
                     raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
                 return read_overview(conn)
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Saved records are unavailable. Check /health for connection and migration diagnostics.") from None
+
+
+@app.get("/overview/summary", response_model=OverviewSummary)
+def overview_summary() -> OverviewSummary:
+    try:
+        with database_engine().connect() as conn:
+            with conn.begin():
+                conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(conn):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                return read_overview_summary(conn)
     except (ValueError, SQLAlchemyError):
         raise HTTPException(503, "Saved records are unavailable. Check /health for connection and migration diagnostics.") from None
 

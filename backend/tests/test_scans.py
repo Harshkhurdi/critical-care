@@ -91,6 +91,20 @@ def expire_gates():
         conn.execute("UPDATE scan_pages SET retry_at=now()-interval '1 second' WHERE retry_at IS NOT NULL")
 
 
+def test_explicit_direct_plan_requires_opt_in_and_permitted_status(catalog):
+    listing = catalog('aiims-bathinda', 1)
+    plan = {listing.source: listing.plan()}
+    with scans.transaction() as conn:
+        with pytest.raises(scans.ScanConflict, match='Direct retrieval'):
+            scans.start_scan(conn, page_plan=plan)
+        conn.execute("UPDATE sources SET direct_opt_in=true,status='permission_required'")
+        with pytest.raises(scans.ScanConflict, match='Direct retrieval'):
+            scans.start_scan(conn, page_plan=plan)
+        assert conn.execute("SELECT count(*) FROM scans").fetchone() == (0,)
+        conn.execute("UPDATE sources SET status='unscanned'")
+        assert scans.start_scan(conn, page_plan=plan)
+
+
 def test_changed_official_listing_requeues_recent_verification(catalog):
     import psycopg.types.json
 
@@ -115,6 +129,13 @@ def test_changed_official_listing_requeues_recent_verification(catalog):
         conn.execute("""INSERT INTO source_observations(source_key,listing_url,observation_key,payload,content_hash,tender_id)
             VALUES('gem','https://gem.invalid/list','test',%s,'extended',%s)""",
             (psycopg.types.json.Jsonb({"listed_end_date": "2026-11-29", "listed_extension_date": "2026-12-08"}), tender_id))
+        # An assisted one-page observation records legal change evidence but
+        # leaves enqueueing to ordinary reconciliation.
+        assert worker.queue_listing_verification(conn, "gem", [str(tender_id)], enqueue=False) == 0
+        assert conn.execute("SELECT changed_at IS NOT NULL FROM verification_listing_changes WHERE tender_id=%s",
+                            (tender_id,)).fetchone() == (True,)
+        assert conn.execute("SELECT count(*) FROM verification_jobs WHERE tender_id=%s",
+                            (tender_id,)).fetchone() == (1,)
         assert worker.queue_listing_verification(conn, "gem", [str(tender_id)]) == 1
         assert worker.queue_listing_verification(conn, "gem", [str(tender_id)]) == 0
 
@@ -682,9 +703,18 @@ def test_permanent_page_error_does_not_strand_a_healthy_unvisited_page(catalog, 
     claim = worker.claim_page(uuid4())
     assert claim.number == 2
     assert worker.fail_page(claim, 'HTTP_ERROR', 'Official query returned HTTP 404.', http=404)
+    with scans.transaction() as conn:
+        assert conn.execute("""
+            SELECT h.next_allowed >= p.last_attempt + interval '2 seconds'
+            FROM scan_pages p JOIN scan_hosts h USING(host) WHERE p.scan_id=%s AND p.page_number=2
+        """, (uid,)).fetchone() == (True,)
+        # Extend the cooldown so a slow test host cannot accidentally skip the blocked state.
+        conn.execute("UPDATE scan_hosts SET next_allowed=now()+interval '1 minute' WHERE host=%s", (claim.host,))
     source = snapshot(client)['sources'][0]
     assert not source['can_retry'] and source['can_resume']
     assert action(client, uid, 'resume_source', 'one').status_code == 200
+    assert worker.claim_page(uuid4()) is None
+    expire_gates()
     next_claim = worker.claim_page(uuid4())
     assert next_claim.number == 3
     assert worker.finish_page(next_claim, listing, listing.fetch(listing.plan()[2]))
@@ -716,3 +746,155 @@ def test_deep_discovery_adds_only_authorized_pages_to_the_same_checkpointed_run(
     assert snapshot(client)['pages_completed'] == 1
     assert worker.finish_page(claim, listing, FetchedPage([{'id':second.key}], 100, 'second', second, (third,)))
     assert snapshot(client)['pages_total'] == 3
+
+
+def test_bounded_distinct_host_leases_and_cooldown(catalog, client, monkeypatch):
+    """Exercise the real DB gates, with local fixture adapters only."""
+    from critical_app import database
+
+    monkeypatch.setattr(database, "MAX_CONCURRENT_HOSTS", 2)
+    listings = {key: catalog(key, 2) for key in ("aa", "bb", "cc")}
+    start(client)
+    first = worker.claim_page(uuid4())
+    second = worker.claim_page(uuid4())
+    assert first and second and first.host != second.host
+    assert worker.claim_page(uuid4()) is None
+    assert worker.finish_page(first, listings[first.source_key], listings[first.source_key].fetch(
+        listings[first.source_key].plan()[first.number - 1]))
+    with scans.transaction() as conn:
+        assert conn.execute("""
+            SELECT h.next_allowed >= p.last_attempt + interval '2 seconds'
+            FROM scan_pages p JOIN scan_hosts h USING(host)
+            WHERE p.scan_id=%s AND p.source_key=%s AND p.page_key=%s
+        """, (first.scan_id, first.source_key, first.page_key)).fetchone() == (True,)
+        conn.execute("UPDATE scan_hosts SET next_allowed=now()+interval '1 minute' WHERE host=%s", (first.host,))
+    third = worker.claim_page(uuid4())
+    assert third and third.host not in {first.host, second.host}
+    with scans.transaction() as conn:
+        assert conn.execute("SELECT count(*) FROM scan_hosts WHERE lease_until>clock_timestamp()").fetchone() == (2,)
+        assert conn.execute("SELECT next_allowed>clock_timestamp() FROM scan_hosts WHERE host=%s", (first.host,)).fetchone() == (True,)
+
+
+def test_host_renewal_fences_admission_across_database_connections(catalog, client):
+    from critical_app import database
+
+    catalog('one', 1)
+    start(client)
+    # An admission cannot count a lease as free during an uncommitted renewal.
+    # Use independently checked-out PostgreSQL connections for both clients.
+    with scans.transaction() as renewing:
+        database.lock_host_renewals(renewing)
+        with database.database_engine().begin() as verifier:
+            assert not database.host_slot_available(verifier)
+        assert worker.claim_page(uuid4()) is None
+        assert renewing.execute("SELECT status,attempts FROM scan_pages").fetchone() == ('pending', 0)
+    with database.database_engine().begin() as verifier:
+        assert database.host_slot_available(verifier)
+        assert worker.claim_page(uuid4()) is None
+    assert worker.claim_page(uuid4()).attempts == 1
+
+
+def test_renew_only_the_matching_live_page_and_host(catalog, client):
+    listing = catalog('hll', 1)
+    listing.plan = lambda: [HLL_PAGES[0]]
+    start(client)
+    owner = uuid4()
+    claim = worker.claim_page(owner)
+    detail = HLL_PAGES[0].url + '/view/reference/' + 'c' * 32 + 'hYMain01'
+
+    def leases():
+        with scans.transaction() as conn:
+            return conn.execute("""
+                SELECT p.lease_token,h.lease_token,p.lease_until,h.lease_until
+                FROM scan_pages p JOIN scan_hosts h USING(host)
+            """).fetchone()
+
+    initial = leases()
+    assert initial[:2] == (claim.token, claim.token) and initial[2] == initial[3]
+    worker.renew_claims(uuid4(), [claim.token])
+    worker.renew_claims(owner, [uuid4()])
+    assert leases() == initial
+    with scans.transaction() as locked:
+        locked.execute('SELECT host FROM scan_hosts FOR UPDATE')
+        worker.renew_claims(owner, [claim.token])
+        assert leases() == initial
+    worker.renew_claims(owner, [claim.token])
+    renewed = leases()
+    assert renewed[:2] == initial[:2] and renewed[2] == renewed[3] > initial[2]
+    assert worker.authorize_hll_detail(claim, detail) is None
+    extended = leases()
+    assert extended[:2] == initial[:2] and extended[2] == extended[3] > renewed[2]
+
+    with scans.transaction() as conn:
+        conn.execute("UPDATE scan_hosts SET lease_until=now()-interval '1 second'")
+    expired = leases()
+    worker.renew_claims(owner, [claim.token])
+    with pytest.raises(FetchError) as lost:
+        worker.authorize_hll_detail(claim, detail)
+    assert lost.value.error_code == 'LEASE_EXPIRED' and leases() == expired
+    with scans.transaction() as conn:
+        conn.execute("UPDATE scan_pages SET lease_until=now()-interval '1 second'")
+    replacement = worker.claim_page(owner)
+    assert replacement.token != claim.token and replacement.attempts == 2
+    current = leases()
+    worker.renew_claims(owner, [claim.token])
+    assert not worker.fail_page(claim, 'ACCESS_DENIED', 'Late refusal.', http=403)
+    assert leases() == current
+    with scans.transaction() as conn:
+        assert conn.execute("SELECT count(*) FROM portal_listing_holds").fetchone() == (0,)
+
+
+def test_expired_claim_attempt_limit_requires_manual_retry(catalog, client):
+    catalog('one', 1)
+    run = start(client)
+    for attempt in range(1, 4):
+        claim = worker.claim_page(uuid4())
+        assert claim and claim.attempts == attempt
+        with scans.transaction() as conn:
+            conn.execute("UPDATE scan_pages SET lease_until=now()-interval '1 second'")
+            conn.execute("UPDATE scan_hosts SET lease_until=now()-interval '1 second'")
+    assert worker.claim_page(uuid4()) is None
+    latest = snapshot(client)
+    assert latest['status'] == 'failed' and latest['can_retry']
+    assert latest['sources'][0]['pages'][0]['error_code'] == 'LEASE_EXPIRED'
+    assert worker.claim_page(uuid4()) is None
+    assert action(client, run, 'retry_failed').is_success
+    assert worker.claim_page(uuid4()).attempts == 4
+
+
+def test_due_transient_retry_is_bounded_and_preserves_unvisited_checkpoints(catalog, client):
+    catalog("one", 2)
+    uid = start(client)
+    first = worker.claim_page(uuid4())
+    assert first and first.number == 1
+    for attempt in range(1, 4):
+        assert first.attempts == attempt
+        assert worker.fail_page(first, "TIMEOUT", "Fixture connection timed out.")
+        assert worker.claim_page(uuid4()) is None
+        expire_gates()
+        first = worker.claim_page(uuid4())
+        if attempt < 3:
+            assert first and first.number == 1
+        else:
+            assert first is None
+    view = snapshot(client)
+    assert view["id"] == str(uid)
+    assert view["sources"][0]["pages"][0]["attempts"] == 3
+    assert view["sources"][0]["pages"][1]["status"] == "deferred"
+    assert sum(event["kind"] == "automatic_retry" for event in view["events"]) == 2
+
+
+def test_assisted_observation_does_not_supersede_settled_retry(catalog, client):
+    catalog("one", 1)
+    original = start(client)
+    failed = worker.claim_page(uuid4())
+    assert failed and worker.fail_page(failed, "TIMEOUT", "Fixture timed out.")
+    with scans.transaction() as conn:
+        assisted = conn.execute("""
+            INSERT INTO scans(mode,status,finished_at)
+            VALUES('quick','completed',clock_timestamp()) RETURNING id
+        """).fetchone()[0]
+        scans.event(conn, assisted, scans.ASSISTED_SCAN_MARKER, "Completed human capture.")
+    expire_gates()
+    retry = worker.claim_page(uuid4())
+    assert retry and retry.scan_id == original and retry.attempts == 2

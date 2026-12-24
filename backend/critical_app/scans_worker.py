@@ -3,6 +3,7 @@ import logging
 import random
 import signal
 import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from time import monotonic
@@ -11,6 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from critical_app.auto_verify_sources import AUTOMATIC_SOURCES
@@ -21,16 +23,20 @@ from critical_app.adapters.aiims_jammu import (
 from critical_app.adapters.hites_archive import RELATED_HOST_REVIEW
 from critical_app.adapters.hll import current_position as hll_position, first_party_url as hll_first_party_url
 from critical_app.adapters.types import FetchError
+from critical_app.database import (
+    MAX_CONCURRENT_HOSTS, VERIFY_WORKERS, database_engine, host_slot_available, lock_host_renewals,
+)
 from critical_app.portal_route_policy import (
-    LEGACY_HLL_HOLD_PAGE_KEY, blocked_resource_sql, is_route_hold, record_listing_hold, revoke_route_clearance,
+    ACCESS_BLOCKS, LEGACY_HLL_HOLD_PAGE_KEY, blocked_resource_sql, is_route_hold, record_listing_hold, revoke_route_clearance,
 )
 from critical_app.scans import (
-    HITES_API_HOST, adapters, event, hites_api_listing_sql, legacy_hites_gate_sql, save_listing_comparison,
+    AUTOMATIC_PAGE_TRANSIENT_CODES, HITES_API_HOST, LATEST_AUTOMATED_SCAN_SQL, MAX_PAGE_ATTEMPTS, adapters, event, hites_api_listing_sql,
+    legacy_hites_gate_sql, save_listing_comparison,
     scan_block_code_sql, scan_request_host, scan_request_host_sql, settle, transaction,
 )
 from critical_app.source_capabilities import DIRECT_OPT_IN_SOURCES
 from critical_app.verification_recovery import (
-    EFFECTIVE_STATUS_JOIN, HOLD_CODES, LATEST_JOB_SQL, OUTSIDE_TARGET_SQL, PORTALS_AVAILABLE_SQL, RECOVERY_WINDOW_SQL,
+    EFFECTIVE_STATUS_JOIN, HOLD_CODES, LATEST_JOB_SQL, LATEST_MANUAL_REVIEW_SQL, OUTSIDE_TARGET_SQL, PORTALS_AVAILABLE_SQL, RECOVERY_WINDOW_SQL,
     enabled_sources,
     TRANSIENT as VERIFICATION_TRANSIENT,
 )
@@ -38,10 +44,11 @@ from critical_app.verification_recovery import (
 log = logging.getLogger(__name__)
 LEASE_SECONDS = 90
 HEARTBEAT_SECONDS = 5
-MAX_CONCURRENT_HOSTS = 3
-TRANSIENT = {'TIMEOUT','NETWORK_TIMEOUT','NETWORK_ERROR','DNS_FAILURE','CONNECTION_ERROR','HTTP_429',
-             'HTTP_5XX','RATE_LIMITED','SOURCE_UNAVAILABLE','DATABASE_ERROR'}
-ACCESS_BLOCKS = {'CAPTCHA_REQUIRED','AUTH_REQUIRED','ROBOTS_DISALLOWED','ACCESS_DENIED'}
+REFRESH_INTERVAL_SECONDS = 15 * 60
+REFRESH_BATCH = 12
+LOCAL_RECOVERY_DELAY = 20 * 60
+LOCAL_RECOVERY_INTERVAL = 60 * 60
+TRANSIENT = AUTOMATIC_PAGE_TRANSIENT_CODES
 
 
 @dataclass(frozen=True)
@@ -63,21 +70,75 @@ def heartbeat(worker_id):
         conn.execute("DELETE FROM scan_workers WHERE seen_at < now() - interval '1 day'")
 
 
+def renew_claims(worker_id, tokens):
+    """Extend only live requests still owned by this dispatcher, never stale leases."""
+    with transaction() as conn:
+        lock_host_renewals(conn)
+        conn.execute("""
+            WITH owned AS (
+                SELECT p.scan_id,p.source_key,p.page_key,p.lease_token,clock_timestamp()+%s AS deadline
+                FROM scan_pages p JOIN scan_hosts h ON p.host=h.host AND p.lease_token=h.lease_token
+                WHERE p.worker_id=%s AND p.lease_token=ANY(%s::uuid[]) AND p.status='running'
+                  AND p.lease_until>clock_timestamp() AND h.lease_until>clock_timestamp()
+                FOR UPDATE OF p,h SKIP LOCKED
+            ), renewed AS (
+                UPDATE scan_pages p SET lease_until=o.deadline FROM owned o
+                WHERE (p.scan_id,p.source_key,p.page_key,p.lease_token)=(o.scan_id,o.source_key,o.page_key,o.lease_token)
+                RETURNING p.host,p.lease_token,p.lease_until
+            )
+            UPDATE scan_hosts h SET lease_until=r.lease_until FROM renewed r
+            WHERE h.host=r.host AND h.lease_token=r.lease_token
+        """, (timedelta(seconds=LEASE_SECONDS), worker_id, tokens))
+
+
 def claim_page(worker_id):
     with transaction() as conn, conn.cursor(row_factory=dict_row) as cur:
-        scan = cur.execute("""SELECT id,status FROM scans WHERE status IN ('queued','running','paused')
-            FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
+        # Use the creation/action lock before considering a settled run. Lock
+        # exactly the chosen scan: SKIP LOCKED must never fall back to history.
+        if not conn.execute("SELECT pg_try_advisory_xact_lock(712054302)").fetchone()[0]:
+            return None
+        scan = cur.execute(f"""
+            WITH latest AS ({LATEST_AUTOMATED_SCAN_SQL})
+            SELECT s.id,s.status,s.id=latest.id AS newest FROM scans s CROSS JOIN latest
+            WHERE s.id=coalesce((SELECT id FROM scans WHERE status IN ('queued','running','paused')),latest.id)
+              AND (s.status IN ('queued','running','paused') OR (
+                  s.status IN ('partial','failed') AND EXISTS (
+                      SELECT FROM scan_pages p WHERE p.scan_id=s.id AND p.status='failed'
+                        AND p.retryable AND p.retry_at<=now() AND p.attempts<%s
+                  )
+              ))
+            FOR UPDATE OF s SKIP LOCKED
+        """, (MAX_PAGE_ATTEMPTS,)).fetchone()
         if not scan:
             return None
         scan_id = scan['id']
-        expired = cur.execute("""UPDATE scan_pages SET status=%s, worker_id=NULL,lease_token=NULL,lease_until=NULL
-            WHERE scan_id=%s AND status='running' AND lease_until <= clock_timestamp() RETURNING source_key,page_number""",
-            ('paused' if scan['status']=='paused' else 'pending', scan_id)).fetchall()
+        expired = cur.execute("""
+            UPDATE scan_pages SET status=CASE WHEN attempts>=%(limit)s THEN 'failed' ELSE %(next)s END,
+                error_code=CASE WHEN attempts>=%(limit)s THEN 'LEASE_EXPIRED' END,
+                detail=CASE WHEN attempts>=%(limit)s THEN 'The worker lease expired at the automatic attempt limit.' END,
+                retryable=attempts>=%(limit)s,worker_id=NULL,lease_token=NULL,lease_until=NULL
+            WHERE scan_id=%(scan)s AND status='running' AND lease_until <= clock_timestamp()
+            RETURNING source_key,page_number,status
+        """, {"limit": MAX_PAGE_ATTEMPTS, "next": 'paused' if scan['status']=='paused' else 'pending',
+              "scan": scan_id}).fetchall()
         for page in expired:
-            event(conn, scan_id, 'lease_expired', 'Recovered an unfinished page after its worker lease expired.',
+            event(conn, scan_id, 'lease_expired', 'The worker lease expired before the page was committed.',
                   source=page['source_key'], number=page['page_number'])
+        if any(page['status'] == 'failed' for page in expired):
+            settle(conn, scan_id, scan['status'])
         if scan['status'] == 'paused':
             return None
+        # Keep the specific archive policy visible on checkpoints queued before it took effect.
+        if not DIRECT_JAMMU_AUTOMATION_ENABLED:
+            disabled = cur.execute("""UPDATE scan_pages SET status='failed',error_code='USER_DISABLED',
+                detail='The separate AIIMS Jammu register is disabled.'
+                WHERE scan_id=%s AND source_key='aiims-jammu' AND status='pending'
+                RETURNING page_number""", (scan_id,)).fetchall()
+            for page in disabled:
+                event(conn, scan_id, 'access_blocked', 'The separate AIIMS Jammu register is disabled.',
+                      source='aiims-jammu', number=page['page_number'], code='USER_DISABLED')
+            if disabled:
+                settle(conn, scan_id, scan['status'])
         restricted_sources = cur.execute("""
             UPDATE scan_pages p SET status='failed',error_code='SOURCE_DISABLED',
                 detail='This source is disabled or requires manual access.'
@@ -91,19 +152,9 @@ def claim_page(worker_id):
                   source=page['source_key'], number=page['page_number'], code='SOURCE_DISABLED')
         if restricted_sources:
             settle(conn, scan_id, scan['status'])
-        if not DIRECT_JAMMU_AUTOMATION_ENABLED:
-            disabled = cur.execute("""UPDATE scan_pages SET status='failed',error_code='USER_DISABLED',
-                detail='The separate AIIMS Jammu register is disabled.'
-                WHERE scan_id=%s AND source_key='aiims-jammu' AND status='pending'
-                RETURNING page_number""", (scan_id,)).fetchall()
-            for page in disabled:
-                event(conn, scan_id, 'access_blocked', 'The separate AIIMS Jammu register is disabled.',
-                      source='aiims-jammu', number=page['page_number'], code='USER_DISABLED')
-            if disabled:
-                settle(conn, scan_id, scan['status'])
         # An older queued HITES page may still identify its public entry point as the host.
         cur.execute(f"""INSERT INTO scan_hosts(host) SELECT %s WHERE EXISTS (
-            SELECT FROM scan_pages p WHERE p.scan_id=%s AND p.status='pending' AND {hites_api_listing_sql()}
+            SELECT FROM scan_pages p WHERE p.scan_id=%s AND p.status IN ('pending','failed') AND {hites_api_listing_sql()}
         ) ON CONFLICT DO NOTHING""", (HITES_API_HOST, scan_id))
         blocked = cur.execute(f"""
             WITH gated AS (
@@ -122,30 +173,48 @@ def claim_page(worker_id):
                   source=page['source_key'], number=page['page_number'], code=page['error_code'])
         if blocked:
             settle(conn, scan_id, scan['status'])
-        leased = cur.execute('SELECT count(*) AS n FROM scan_hosts WHERE lease_until > clock_timestamp()').fetchone()['n']
-        if leased >= MAX_CONCURRENT_HOSTS:
-            return None
         # Oldest source activity first, then its smallest unfinished page. Serialize
         # host access across sources and scans, including abandoned in-flight requests.
-        page = cur.execute(f"""SELECT p.*,h.host AS request_host FROM scan_pages p JOIN scan_hosts h
+        # A due retry goes straight from failed to leased in the same transaction;
+        # do not reactivate a settled scan just to wait on a busy or held host.
+        page = cur.execute(f"""SELECT p.*,h.host AS request_host FROM scan_pages p JOIN sources s ON s.key=p.source_key
+            JOIN scan_hosts h
                 ON h.host={scan_request_host_sql()}
             {legacy_hites_gate_sql()}
-            WHERE p.scan_id=%s AND p.status='pending' AND {scan_block_code_sql()} IS NULL AND
+            WHERE p.scan_id=%s AND (
+                p.status='pending' OR (
+                    %s AND p.status='failed' AND p.retryable AND p.retry_at<=now()
+                    AND p.attempts BETWEEN 1 AND %s
+                    AND (p.error_code=ANY(%s) OR (p.error_code='HTTP_ERROR'
+                         AND (p.http_status IN (408,429) OR p.http_status BETWEEN 500 AND 599)))
+                    AND (p.source_key<>'aiims-jammu' OR %s)
+                    AND s.status NOT IN ('user_disabled','permission_required','manual_only')
+                    AND (s.key<>ALL(%s) OR s.direct_opt_in)
+                )
+            ) AND {scan_block_code_sql()} IS NULL AND
                   coalesce(greatest(h.lease_until,legacy.lease_until)<=clock_timestamp(),true) AND
                   coalesce(greatest(h.next_allowed,legacy.next_allowed)<=clock_timestamp(),true)
             ORDER BY (SELECT max(q.last_attempt) FROM scan_pages q WHERE q.scan_id=p.scan_id AND q.source_key=p.source_key)
-                      NULLS FIRST,p.page_number,p.source_key FOR UPDATE OF p,h SKIP LOCKED LIMIT 1""", (scan_id,)).fetchone()
-        if not page:
+                      NULLS FIRST,p.page_number,p.source_key FOR UPDATE OF p,h SKIP LOCKED LIMIT 1""",
+            (scan_id, scan['newest'], MAX_PAGE_ATTEMPTS-1, sorted(TRANSIENT), DIRECT_JAMMU_AUTOMATION_ENABLED,
+             sorted(DIRECT_OPT_IN_SOURCES))).fetchone()
+        if not page or not host_slot_available(conn):
             return None
         token = uuid4()
         params = (page['request_host'], token, timedelta(seconds=LEASE_SECONDS), worker_id, scan_id,
                   page['source_key'], page['page_key'])
         cur.execute("""UPDATE scan_pages SET host=%s,status='running',lease_token=%s,lease_until=clock_timestamp()+%s,
+            error_code=NULL,detail=NULL,http_status=NULL,retryable=false,retry_at=NULL,
             worker_id=%s,attempts=attempts+1,first_attempt=coalesce(first_attempt,clock_timestamp()),last_attempt=clock_timestamp()
-            WHERE scan_id=%s AND source_key=%s AND page_key=%s""", params)
-        cur.execute('UPDATE scan_hosts SET lease_token=%s,lease_until=clock_timestamp()+%s WHERE host=%s',
-                    (token, timedelta(seconds=LEASE_SECONDS), page['request_host']))
-        cur.execute("UPDATE scans SET status='running' WHERE id=%s", (scan_id,))
+            WHERE scan_id=%s AND source_key=%s AND page_key=%s RETURNING lease_until""", params)
+        deadline = cur.fetchone()['lease_until']
+        cur.execute('UPDATE scan_hosts SET lease_token=%s,lease_until=%s WHERE host=%s',
+                    (token, deadline, page['request_host']))
+        cur.execute("UPDATE scans SET status='running',finished_at=NULL WHERE id=%s", (scan_id,))
+        if page['status'] == 'failed':
+            event(conn, scan_id, 'automatic_retry', 'Retrying the transient listing failure after its wait interval.',
+                  source=page['source_key'], number=page['page_number'], code=page['error_code'],
+                  http=page['http_status'], attempt=page['attempts']+1, retry_at=page['retry_at'])
         event(conn, scan_id, 'page_started', 'Retrieving the official listing.', source=page['source_key'],
               number=page['page_number'], attempt=page['attempts']+1)
         return Claim(scan_id, page['source_key'], page['page_key'], page['page_number'], page['url'],
@@ -180,6 +249,7 @@ def authorize_hll_detail(claim, url):
     lost = FetchError("LEASE_EXPIRED", "The scanner no longer owns the HLL request lease.")
     lease_duration = timedelta(seconds=LEASE_SECONDS)
     with transaction() as conn:
+        lock_host_renewals(conn)
         if lock_claim(conn, claim) is None:
             raise lost
         gate = conn.execute(f"""
@@ -198,14 +268,16 @@ def authorize_hll_detail(claim, url):
         # request its own time budget under the original page and host token.
         host = conn.execute("""
             UPDATE scan_hosts SET lease_until=clock_timestamp()+%s
-            WHERE host=%s AND lease_token=%s AND lease_until>clock_timestamp()
-        """, (lease_duration, claim.host, claim.token))
+            WHERE host=%s AND lease_token=%s AND lease_until>clock_timestamp() RETURNING lease_until
+        """, (lease_duration, claim.host, claim.token)).fetchone()
+        if not host:
+            raise lost
         page = conn.execute("""
-            UPDATE scan_pages SET lease_until=clock_timestamp()+%s
+            UPDATE scan_pages SET lease_until=%s
             WHERE scan_id=%s AND source_key=%s AND page_key=%s
               AND status='running' AND lease_token=%s AND lease_until>clock_timestamp()
-        """, (lease_duration, claim.scan_id, claim.source_key, claim.page_key, claim.token))
-        if host.rowcount != 1 or page.rowcount != 1:
+        """, (host[0], claim.scan_id, claim.source_key, claim.page_key, claim.token))
+        if page.rowcount != 1:
             raise lost
 
 
@@ -235,7 +307,7 @@ def append_discovered_pages(conn, claim, adapter, followups, status):
     return added
 
 
-def queue_listing_verification(conn, source_key, tender_ids):
+def queue_listing_verification(conn, source_key, tender_ids, *, enqueue=True):
     if source_key == "aiims-jammu" and not DIRECT_JAMMU_AUTOMATION_ENABLED:
         return 0
     available_portals = PORTALS_AVAILABLE_SQL.replace(":sources", "%(sources)s")
@@ -294,6 +366,11 @@ def queue_listing_verification(conn, source_key, tender_ids):
         {LATEST_JOB_SQL}
         CROSS JOIN LATERAL (SELECT coalesce((%(source_key)s='gem' AND t.deadline_verified AND t.deadline>now()
              AND t.procurement_status IN ('open','unknown') AND t.deadline<=now()+interval '7 days'
+             AND NOT t.auto_verification_conflict
+             AND NOT EXISTS (SELECT FROM manual_review_decisions m WHERE m.tender_id=t.id)
+             AND NOT EXISTS (SELECT FROM tender_verifications v WHERE v.tender_id=t.id)
+             AND NOT EXISTS (SELECT FROM unresolved_verification_legal_stages l WHERE l.tender_id=t.id)
+             AND NOT EXISTS (SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='buyer_clarification')
              AND EXISTS(SELECT FROM verified_equipment_destinations d WHERE d.tender_id=t.id)
              AND (t.verification_at IS NULL OR t.verification_at<now()-CASE WHEN t.deadline<=now()+interval '3 days'
                   THEN interval '12 hours' ELSE interval '36 hours' END)),false) AS due) refresh
@@ -302,6 +379,7 @@ def queue_listing_verification(conn, source_key, tender_ids):
             AND t.procurement_status NOT IN ('cancelled','withdrawn')
             AND official_terminal.status IS NULL
             AND NOT {OUTSIDE_TARGET_SQL}
+            AND coalesce({LATEST_MANUAL_REVIEW_SQL},'') NOT IN ('review','exclude')
             AND {available_portals}
             AND coalesce(latest.error_code,'')<>ALL(%(hold)s)
             AND (
@@ -325,15 +403,17 @@ def queue_listing_verification(conn, source_key, tender_ids):
             )
             AND NOT EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=t.id
                   AND (j.state IN ('queued','running')
-                       OR (changed.tender_id IS NULL AND refresh.due AND j.action='recheck_status'
-                           AND j.finished_at>=now()-interval '12 hours')))
+                       OR (changed.tender_id IS NULL AND refresh.due AND j.action IN ('recheck_status','refresh_stale')
+                           AND coalesce(j.finished_at,j.created_at)>=now()-interval '12 hours')))
         ON CONFLICT DO NOTHING
-    """, {"source_key": source_key, "automatic": source_key in AUTOMATIC_SOURCES, "tender_ids": tender_ids,
+    """, {"source_key": source_key, "automatic": enqueue and source_key in AUTOMATIC_SOURCES, "tender_ids": tender_ids,
           "sources": enabled_sources(), "hold": list(HOLD_CODES),
           "transient": list(VERIFICATION_TRANSIENT)}).rowcount
 
 
 def finish_page(claim, adapter, fetched):
+    from critical_app.canary_health import is_canary_scan
+
     with transaction() as conn:
         owner = lock_claim(conn, claim)
         # The portal gate belongs to the request, even if an operator cancelled the page.
@@ -364,15 +444,18 @@ def finish_page(claim, adapter, fetched):
         else:
             result = adapter.persist(conn, fetched)
             save_listing_comparison(conn, claim, fetched, adapter.parser_version)
+        canary = mode == 'quick' and is_canary_scan(conn, claim.scan_id)
         if (mode in {"quick", "deep", "comprehensive", "reconcile"} or
                 mode == "verify" and claim.source_key == "aiims-jammu") and result.tender_ids:
-            queued = queue_listing_verification(conn, claim.source_key, result.tender_ids)
+            # Canary observations can change retained legal evidence. Stamp those
+            # changes, but leave the ordinary verifier reconciliation to queue work.
+            queued = queue_listing_verification(conn, claim.source_key, result.tender_ids, enqueue=not canary)
             if queued:
                 event(conn, claim.scan_id, 'verification_queued',
                       f'Queued {queued} candidate(s) for official verification.', source=claim.source_key)
         if (mode in {'deep', 'comprehensive'}
                 or mode == 'reconcile' and getattr(adapter, 'reconcile_followups', False)
-                or mode == 'quick' and getattr(adapter, 'quick_followups', False)):
+                or mode == 'quick' and not canary and getattr(adapter, 'quick_followups', False)):
             with measure("pagination"):
                 followups = fetched.followups
                 if followups and hasattr(adapter, 'pending_followups'):
@@ -412,7 +495,9 @@ def fail_page(claim, code, detail, *, http=None, retry_after=None, host_restrict
             retry_at, = conn.execute('SELECT clock_timestamp()+%s', (timedelta(seconds=seconds),)).fetchone()
         host_delay = timedelta(seconds=max(2, retry_after or 0))
         host_updated = conn.execute("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
-            next_allowed=greatest(next_allowed,%s,clock_timestamp()+%s),block_code=coalesce(block_code,%s)
+            next_allowed=greatest(next_allowed,%s,clock_timestamp()+%s),
+            block_code=CASE WHEN block_code IS NULL OR block_code IN ('CAPTCHA_REQUIRED','ACCESS_DENIED')
+                            THEN coalesce(%s,block_code) ELSE block_code END
             WHERE host=%s AND lease_token=%s AND lease_until>clock_timestamp() RETURNING host""",
             (retry_at if transient else None, host_delay, code if code in ACCESS_BLOCKS and not scoped else None,
              claim.host, claim.token)).fetchone()
@@ -465,13 +550,17 @@ def process_one(worker_id):
     claim = claim_page(worker_id)
     if not claim:
         return False
+    process_page(claim)
+    return True
+
+
+def process_page(claim):
     adapter = adapters().get(claim.source_key)
     if adapter is None:
         fail_page(claim, 'UNSUPPORTED_SOURCE', 'The adapter for this saved page is unavailable.')
-        return True
+        return
     with measure_job("scan_page", f"{claim.scan_id}:{claim.page_key}", claim.source_key, claim.attempts):
         process_claim(claim, adapter)
-    return True
 
 
 def process_claim(claim, adapter):
@@ -511,75 +600,173 @@ def process_claim(claim, adapter):
         fail_page(claim, 'ADAPTER_ERROR', 'The listing adapter failed unexpectedly. Inspect the adapter before retrying.')
 
 
-def main():
+def dispatch_scans(worker_id, stop):
+    """Claim serially, then fetch in parallel with no queue of unattended leases."""
+    running = {}
+    next_renewal = monotonic() + LEASE_SECONDS / 3
+    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_HOSTS, thread_name_prefix='scan-host') as pool:
+        while running or not stop.is_set():
+            for future in tuple(running):
+                if future.done():
+                    del running[future]
+                    try:
+                        future.result()
+                    except Exception:
+                        # Failed persistence can leave a lease. Stop renewing it
+                        # so a later worker can recover the unfinished checkpoint.
+                        log.warning('A page worker failed. Check the database and scan events.')
+            try:
+                if monotonic() >= next_renewal:
+                    if running:
+                        renew_claims(worker_id, list(running.values()))
+                    next_renewal = monotonic() + LEASE_SECONDS / 3
+                if not stop.is_set() and len(running) < MAX_CONCURRENT_HOSTS:
+                    claim = claim_page(worker_id)
+                    if claim:
+                        running[pool.submit(process_page, claim)] = claim.token
+                        continue
+            except (psycopg.Error, SQLAlchemyError, ValueError):
+                log.warning('Scan queue unavailable. Reconnecting to the local database.')
+                if not stop.is_set():
+                    stop.wait(5)
+                    continue
+            if running:
+                wait(running, timeout=1, return_when=FIRST_COMPLETED)
+            else:
+                stop.wait(1)
+
+
+def queue_idle_local_recovery():
+    """Only enqueue versioned protected-file work. Leave claims to the normal workers."""
+    from critical_app import attachment_recovery
+    from critical_app.auto_verify import queue_saved_originals
+    from critical_app.documents import document_space_available
+
+    if not document_space_available():
+        return
+    # Probe the local models before taking the verification queue lock.
+    ocr_ready = attachment_recovery.local_ocr_recovery_ready()
+    with database_engine().begin() as conn:
+        if not conn.scalar(text("SELECT pg_try_advisory_xact_lock(712054303)")):
+            return
+        if conn.scalar(text("""
+            SELECT EXISTS (SELECT FROM scans WHERE status IN ('queued','running'))
+                OR EXISTS (SELECT FROM verification_jobs WHERE state='running'
+                           OR (state='queued' AND not_before<=clock_timestamp()))
+                OR EXISTS (SELECT FROM attachment_inspections WHERE state IN ('queued','running'))
+        """)):
+            return
+        # The original selector takes the same transaction lock. Both attachment
+        # selectors lock only eligible, unclaimed rows with SKIP LOCKED.
+        queue_saved_originals(conn, limit=4)
+        attachment_recovery.queue_attributable_manual(conn, limit=8)
+        if ocr_ready:
+            attachment_recovery.queue_local_ocr_recovery(conn, limit=4)
+
+
+def scheduled_work(stop):
+    from critical_app.auto_verify import queue_stale_refresh, reconcile_unverified_candidates
+    from critical_app.scan_schedule import enqueue_due_scan
+
+    next_refresh = monotonic() + 30
+    next_recovery = monotonic() + LOCAL_RECOVERY_DELAY
+    while not stop.is_set():
+        try:
+            enqueue_due_scan()
+        except (psycopg.Error, SQLAlchemyError, ValueError):
+            log.warning('Scan scheduling unavailable. Check the local database and migrations.')
+        if stop.is_set():
+            break
+        try:
+            with database_engine().begin() as conn:
+                reconcile_unverified_candidates(conn)
+        except (psycopg.Error, SQLAlchemyError, ValueError):
+            log.warning('Verification reconciliation unavailable. Check the local database and migrations.')
+        if not stop.is_set() and monotonic() >= next_refresh:
+            next_refresh = monotonic() + REFRESH_INTERVAL_SECONDS
+            try:
+                with database_engine().begin() as conn:
+                    queue_stale_refresh(conn, limit=REFRESH_BATCH)
+            except (psycopg.Error, SQLAlchemyError, ValueError):
+                log.warning('Status refresh unavailable. Check the local database and migrations.')
+        if not stop.is_set() and monotonic() >= next_recovery:
+            next_recovery = monotonic() + LOCAL_RECOVERY_INTERVAL
+            try:
+                queue_idle_local_recovery()
+            except (psycopg.Error, SQLAlchemyError, ValueError, OSError):
+                log.warning('Local replay scheduling unavailable. Check database and protected storage.')
+        stop.wait(30)
+
+
+def maintain(stop):
+    from critical_app.operations import maintenance_tick
+
+    while not stop.is_set():
+        try:
+            maintenance_tick()
+        except (psycopg.Error, SQLAlchemyError, ValueError):
+            log.warning('Storage maintenance unavailable. Check the local database and migrations.')
+        if stop.is_set():
+            break
+        try:
+            from critical_app.canary_health import canary_tick
+            canary_tick()
+        except Exception:
+            log.warning('Could not schedule the source health check. Ordinary scans remain available.')
+        stop.wait(60)
+
+
+def verify(stop):
     from critical_app.attachments import process_one_attachment
-    from critical_app.auto_verify import reconcile_unverified_candidates, run_one_verification
-    from critical_app.database import database_engine
+    from critical_app.auto_verify import run_one_verification
+
+    while not stop.is_set():
+        try:
+            verified = run_one_verification()
+            inspected = process_one_attachment() if not stop.is_set() else False
+            if not verified and not inspected:
+                stop.wait(1)
+        except (psycopg.Error, SQLAlchemyError, ValueError):
+            log.warning('Verification queue unavailable. Reconnecting to the local database.')
+            stop.wait(5)
+
+
+def main():
 
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     worker_id = uuid4()
     stop = threading.Event()
+    drained = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
 
     def pulse():
-        while not stop.is_set():
+        while not drained.is_set():
             try:
                 heartbeat(worker_id)
             except (psycopg.Error, SQLAlchemyError, ValueError):
                 log.warning('Heartbeat unavailable. Check the local database and migrations.')
-            stop.wait(HEARTBEAT_SECONDS)
+            drained.wait(HEARTBEAT_SECONDS)
 
-    def maintain():
-        from critical_app.operations import maintenance_tick
-        while not stop.is_set():
-            try:
-                maintenance_tick()
-            except (psycopg.Error, SQLAlchemyError, ValueError):
-                log.warning('Storage maintenance unavailable. Check the local database and migrations.')
-            stop.wait(60)
-
-    def verify():
-        next_reconciliation = 0.0
-        while not stop.is_set():
-            try:
-                now = monotonic()
-                if now >= next_reconciliation:
-                    next_reconciliation = now + 30
-                    with database_engine().begin() as conn:
-                        reconcile_unverified_candidates(conn)
-                verified = run_one_verification()
-                inspected = process_one_attachment() if not stop.is_set() else False
-                if not verified and not inspected:
-                    stop.wait(1)
-            except (psycopg.Error, SQLAlchemyError, ValueError):
-                log.warning('Verification queue unavailable. Reconnecting to the local database.')
-                stop.wait(5)
-
-    maintenance = threading.Thread(target=maintain, name='storage-maintenance', daemon=True)
-    maintenance.start()
-    thread = threading.Thread(target=pulse, name='scan-heartbeat', daemon=True)
-    thread.start()
-    verification = threading.Thread(target=verify, name='official-verification', daemon=True)
-    verification.start()
-    from critical_app.scan_schedule import enqueue_due_scan
-    next_schedule_check = 0.0
+    threads = [
+        threading.Thread(target=scheduled_work, args=(stop,), name='scan-schedule'),
+        threading.Thread(target=maintain, args=(stop,), name='storage-maintenance'),
+        *(threading.Thread(target=verify, args=(stop,), name=f'official-verification-{i+1}')
+          for i in range(VERIFY_WORKERS)),
+    ]
+    pulse_thread = threading.Thread(target=pulse, name='scan-heartbeat')
+    pulse_thread.start()
     try:
-        while not stop.is_set():
-            try:
-                now = monotonic()
-                if now >= next_schedule_check:
-                    next_schedule_check = now + 30
-                    enqueue_due_scan()
-                if not process_one(worker_id):
-                    stop.wait(1)
-            except (psycopg.Error, SQLAlchemyError, ValueError):
-                log.warning('Scan queue unavailable. Reconnecting to the local database.')
-                stop.wait(5)
+        for thread in threads:
+            thread.start()
+        dispatch_scans(worker_id, stop)
     finally:
         stop.set()
-        thread.join(timeout=6)
-        verification.join(timeout=6)
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join()
+        drained.set()
+        pulse_thread.join()
         try:
             with transaction() as conn:
                 conn.execute('DELETE FROM scan_workers WHERE id=%s', (worker_id,))

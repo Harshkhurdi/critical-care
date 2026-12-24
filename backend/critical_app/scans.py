@@ -21,6 +21,34 @@ from critical_app.database import database_engine
 from critical_app.portal_route_policy import operation_hold_key_sql, route_block_code_sql
 from critical_app.source_capabilities import DIRECT_OPT_IN_SOURCES
 
+# An assisted capture writes a completed observational scan, not an automated
+# queue. It must not replace the latest run eligible for bounded auto-retry.
+ASSISTED_SCAN_MARKER = "assisted_scan"
+ASSISTED_SCAN_COMPLETION = "The assisted scan was limited to one saved public route."
+def automated_scan_sql(scan_id, *, full_coverage=False):
+    """Build an internal SQL predicate over a trusted scan-id expression.
+
+    Human capture supplies evidence, not automated coverage. The bounded
+    canary checks a particular route but does not replace a full scan baseline.
+    """
+    canary = " OR e.kind='canary_scan'" if full_coverage else ""
+    return f"""NOT EXISTS (
+        SELECT FROM scan_events e WHERE e.scan_id={scan_id}
+          AND (e.kind='{ASSISTED_SCAN_MARKER}' OR
+               (e.kind='scan_completed' AND e.detail='{ASSISTED_SCAN_COMPLETION}'){canary})
+    )"""
+
+
+LATEST_AUTOMATED_SCAN_SQL = f"""
+    SELECT s.id FROM scans s WHERE {automated_scan_sql('s.id')}
+    ORDER BY s.started_at DESC,s.id DESC LIMIT 1
+"""
+MAX_PAGE_ATTEMPTS = 3
+AUTOMATIC_PAGE_TRANSIENT_CODES = frozenset({
+    'TIMEOUT', 'NETWORK_TIMEOUT', 'NETWORK_ERROR', 'DNS_FAILURE', 'CONNECTION_ERROR', 'HTTP_429',
+    'HTTP_5XX', 'RATE_LIMITED', 'SOURCE_UNAVAILABLE', 'DATABASE_ERROR',
+})
+
 NUMBERED_TENDER_PAGES = {
     key: {(page.key, page.url): page.number - 1 for page in pages}
     for key, pages in (("hll", HLL_PAGES), ("icmr", ICMR_ADAPTER.pages))
@@ -195,12 +223,14 @@ def start_scan(conn, mode='quick', *, page_plan=None, reconciles=None):
     plans = mode_plans(conn, mode) if page_plan is None else page_plan
     if not any(plans.values()):
         raise ScanConflict('No supported page work is currently available for this scan mode.')
-    requested_opt_in = sorted(key for key in DIRECT_OPT_IN_SOURCES if plans.get(key))
-    if requested_opt_in and conn.execute("""
-        SELECT FROM sources WHERE key=ANY(%s) AND
-            (NOT direct_opt_in OR status IN ('user_disabled','permission_required','manual_only'))
-    """, (requested_opt_in,)).fetchone():
-        raise ScanConflict('Direct retrieval has not been enabled and approved for the requested source.')
+    requested_opt_in = {key for key in DIRECT_OPT_IN_SOURCES if plans.get(key)}
+    if requested_opt_in:
+        approved = {key for key, in conn.execute("""
+            SELECT key FROM sources WHERE key=ANY(%s) AND direct_opt_in
+                AND status NOT IN ('user_disabled','permission_required','manual_only')
+        """, (sorted(requested_opt_in),))}
+        if approved != requested_opt_in or not approved.issubset(adapters()):
+            raise ScanConflict('Direct retrieval has not been enabled and approved for the requested source.')
     scan_id, = conn.execute("INSERT INTO scans(mode,status,reconciles_scan_id) VALUES (%s,'queued',%s) RETURNING id", (mode,reconciles)).fetchone()
     for key, in sources:
         pages = plans.get(key, [])
