@@ -2,8 +2,6 @@
 
 from collections import defaultdict
 from datetime import timedelta
-import json
-from pathlib import Path
 
 from sqlalchemy import text
 
@@ -11,84 +9,22 @@ from critical_app.adapters import ADAPTERS
 from critical_app.adapters.nic_organisations import ORGANISATIONS
 from critical_app.adapters.aiims_jammu import IDENTITY_PREFIX as JAMMU_IDENTITY_PREFIX
 from critical_app.adapters.nic_portal import PORTALS, WEEK_SOURCES
-from critical_app.auto_verify_sources import AUTOMATIC_SOURCES, INSTITUTION_LISTINGS
+from critical_app.auto_verify_sources import AUTOMATIC_SOURCES, INSTITUTION_LISTINGS, REGIONAL_INSTITUTION_LISTINGS
 from critical_app.scans import (
-    legacy_hites_gate_sql, listing_position, retry_listing_sql, scan_block_code_sql, scan_request_host_sql,
+    automated_scan_sql, legacy_hites_gate_sql, listing_position, retry_listing_sql, scan_block_code_sql, scan_request_host_sql,
 )
 from critical_app.source_capabilities import (
-    DIRECT_OPT_IN_SOURCES, alternative_routes, evidence_stages, read_route_checks, tagged_buyer_rows,
+    DIRECT_OPT_IN_SOURCES, SOURCE_REGISTRY, alternative_routes, direct_available, evidence_stages,
+    read_route_checks, tagged_buyer_rows,
 )
 
 
-REQUIRED = {
-    "National and state portals": (
-        ("gem", "GeM All Bids"), ("gem-global", "GeM Global Tender Enquiry"),
-        ("cppp", "Central Public Procurement Portal"), ("cppp-epublish", "CPPP ePublishing"),
-        ("punjab-eproc", "Punjab eProcurement"), ("chandigarh-etenders", "Chandigarh eTenders"),
-        ("hp-etenders", "Himachal Pradesh eTenders"), ("jk-etenders", "Jammu and Kashmir eTenders"),
-        ("haryana-etenders", "Haryana eTenders"), ("uttarakhand-etenders", "Uttarakhand eTenders"),
-        ("esic", "Employees’ State Insurance Corporation"), ("defence-eproc", "Defence eProcurement"),
-        ("ireps", "Indian Railways eProcurement"), ("hll", "HLL Lifecare"), ("hites", "HITES"),
-        ("icmr", "Indian Council of Medical Research"), ("aiims-central", "Central AIIMS procurement"),
-    ),
-    "Punjab and Chandigarh": (
-        ("pgimer-chandigarh", "PGIMER Chandigarh"), ("gmch-sector32", "GMCH Sector 32"),
-        ("gmsh-sector16", "GMSH Sector 16"), ("bfuhs", "BFUHS Faridkot"), ("gmc-patiala", "GMC Patiala"),
-        ("gmc-amritsar", "GMC Amritsar"), ("ggsmch", "Guru Gobind Singh Medical College and Hospital"),
-        ("aims-mohali", "AIMS Mohali"), ("phsc", "Punjab Health Systems Corporation"),
-        ("punjab-dmer", "Punjab Medical Education and Research"), ("punjab-health", "Punjab Health and Family Welfare"),
-        ("nhm-punjab", "NHM Punjab"), ("pgimer-satellites", "PGIMER satellite centres"),
-        ("esic-punjab-chandigarh", "ESIC in Punjab and Chandigarh"),
-        ("pilbs-mohali", "Punjab Institute of Liver and Biliary Sciences, Mohali"),
-        ("bbmb-nangal", "Bhakra Beas Management Board, Nangal"),
-        ("northern-railway-firozpur", "Northern Railway Firozpur Division"),
-        ("jalandhar-defence-health", "Jalandhar defence medical facilities"),
-        ("punjab-district-hospitals", "Punjab government district hospitals"),
-        ("chandigarh-health", "Chandigarh Administration Health Department"),
-        ("hbch-punjab", "Homi Bhabha Cancer Hospital and Research Centre"), ("tmc", "Tata Memorial Centre"),
-        ("aiims-bathinda", "AIIMS Bathinda"),
-    ),
-    "Himachal Pradesh": (
-        ("hpmscl", "Himachal Pradesh Medical Services Corporation"), ("aiims-bilaspur", "AIIMS Bilaspur"),
-        ("igmc-shimla", "IGMC Shimla"), ("rpgmc-tanda", "Dr. RPGMC Tanda"), ("slbsgmch-nerchowk", "SLBSGMCH Nerchowk"),
-        ("gmc-nahan", "GMC Nahan"), ("gmc-chamba", "GMC Chamba"), ("gmc-hamirpur", "GMC Hamirpur"),
-        ("aimss", "Atal Institute of Medical Super Specialities"), ("kamla-nehru", "Kamla Nehru State Hospital"),
-        ("nhm-himachal", "NHM Himachal Pradesh"), ("himachal-health", "Himachal Pradesh Health Department"),
-        ("himachal-medical-education", "Himachal Pradesh Medical Education"),
-        ("himachal-district-hospitals", "Himachal Pradesh government district hospitals"),
-    ),
-    "Haryana": (
-        ("hmscl", "Haryana Medical Services Corporation"), ("pgims-rohtak", "PGIMS Rohtak"),
-        ("uhsr-rohtak", "University of Health Sciences Rohtak"), ("aiims-nci-jhajjar", "AIIMS NCI Jhajjar"),
-        ("kcgmc-karnal", "KCGMC Karnal"), ("mamc-agroha", "MAMC Agroha"), ("bps-gmc", "BPS Government Medical College"),
-        ("shkm-gmc", "SHKM Government Medical College"), ("gmc-narnaul", "Government Medical College Narnaul"),
-        ("esic-haryana", "ESIC in Haryana"),
-        ("haryana-medical-education", "Directorate of Medical Education and Research, Haryana"),
-        ("haryana-health", "Haryana state health departments"), ("haryana-district-hospitals", "Haryana government district hospitals"),
-    ),
-    "Uttarakhand": (
-        ("aiims-rishikesh", "AIIMS Rishikesh"), ("nhm-uttarakhand", "NHM Uttarakhand"),
-        ("uttarakhand-medical-education", "Department of Medical Education"),
-        ("uttarakhand-health", "Directorate of Medical Health and Family Welfare"),
-        ("aiims-kichha", "AIIMS Kichha delivery site"), ("hnb-base-hospital", "HNB Base Hospital"),
-        ("gmc-doon", "Government Doon Medical College"), ("gmc-haldwani", "GMC Haldwani"),
-        ("gmc-srinagar-garhwal", "GMC Srinagar Garhwal"), ("gmc-almora", "Government Medical College Almora"),
-        ("hnbumu", "HNB Uttarakhand Medical Education University"),
-        ("uttarakhand-district-hospitals", "Uttarakhand government district hospitals"),
-    ),
-    "Jammu and Kashmir": (
-        ("aiims-jammu", "AIIMS Jammu institutional connector"), ("jkmscl", "JKMSCL"), ("skims", "SKIMS Soura"),
-        ("gmc-jammu", "GMC Jammu"), ("gmc-srinagar", "GMC Srinagar"), ("gmc-kathua", "GMC Kathua"),
-        ("gmc-rajouri", "GMC Rajouri"), ("gmc-anantnag", "GMC Anantnag"), ("gmc-baramulla", "GMC Baramulla"),
-        ("gmc-doda", "GMC Doda"), ("nhm-jk", "NHM Jammu and Kashmir"),
-        ("jk-district-hospitals", "Jammu and Kashmir government district hospitals"),
-    ),
-}
+REQUIRED = defaultdict(list)
+for _key, _entry in SOURCE_REGISTRY.items():
+    REQUIRED[_entry["group"]].append((_key, _entry["name"]))
 
 NEW_OR_EXPANDED_INSTITUTIONAL_ROUTES = {
-    "bps-gmc", "bfuhs", "rpgmc-tanda", "gmc-srinagar-garhwal", "hnbumu",
-    "aiims-jammu", "gmc-amritsar", "gmc-kathua", "gmc-anantnag", "gmc-srinagar", "gmc-baramulla",
-    "nhm-jk", "gmc-almora", "hites", "hmscl", "kcgmc-karnal", "uhsr-rohtak",
+    key for key, entry in SOURCE_REGISTRY.items() if entry.get("requires_original_for_validation")
 }
 
 CLASSIFICATIONS = (
@@ -96,23 +32,9 @@ CLASSIFICATIONS = (
     "permission_required", "temporarily_unavailable", "no_relevant_route", "not_implemented", "user_disabled",
 )
 
-SCOPED_DISCOVERY = {
-    "pilbs-mohali": "Punjab eProcurement · exact PILBS buyer under Medical Education and Research",
-    "bbmb-nangal": "GeM · BBMB buyer under the Ministry of Power and a separately checked Nangal hospital consignee",
-    "northern-railway-firozpur": "GeM · Firozpur and Ferozepur consignee searches with exact Railway hospital review",
-    "jalandhar-defence-health": "GeM · Jalandhar consignee search with exact Military Hospital review",
-    "punjab-district-hospitals": "Punjab eProcurement · PHSC Medical Wing with exact hospital names where published",
-    "chandigarh-health": "GeM · exact GMSH16 buyer in Chandigarh and Chandigarh eTenders · GMSH Sector 16 branch",
-    "mamc-agroha": "Haryana eTenders · exact Maharaja Agrasen Medical College buyer branch",
-    "aiims-kichha": "AIIMS Rishikesh · exact campus listing and independent contractual consignee evidence",
-    "hnb-base-hospital": "Uttarakhand eTenders · Garhwal medical college buyer with separate HNB delivery review",
-}
-
 SHARED_LISTINGS = {
-    "gmc-narnaul": ("shkm-gmc", "listing_institution", "Narnaul notices published by SHKM"),
-    "ggsmch": ("bfuhs", "listing_institution", "GGSMCH notices in the BFUHS register"),
-    "hnb-base-hospital": ("gmc-srinagar-garhwal", "listing_institution", "Explicit HNB Base Hospital notices"),
-    "aiims-kichha": ("aiims-rishikesh", "listed_delivery_scope", "Explicit Kichha listings at AIIMS Rishikesh"),
+    key: (route["publisher"], route["field"], route["description"])
+    for key, entry in SOURCE_REGISTRY.items() for route in entry.get("mirrors", ()) if route["kind"] == "shared"
 }
 
 
@@ -136,20 +58,12 @@ def read_shared_listings(conn):
             "fields": [v[1] for v in SHARED_LISTINGS.values()]}).mappings()}
 
 
-def source_audits():
-    audited = {}
-    for file_name in ("phase6_national_source_audit.json", "phase6_priority_source_audit.json", "phase7_source_audit.json"):
-        path = Path(__file__).with_name(file_name)
-        if path.is_file():
-            audited.update(json.loads(path.read_text(encoding="utf-8")))
-    return audited
-
-
 def read_source_activity(conn):
     return {row["source_key"]: row for row in conn.execute(text(f"""
         WITH latest AS (
             SELECT DISTINCT ON (p.source_key) p.source_key,p.scan_id,s.status AS scan_status,s.mode,s.started_at
             FROM scan_pages p JOIN scans s ON s.id=p.scan_id
+            WHERE {automated_scan_sql('s.id', full_coverage=True)}
             ORDER BY p.source_key,s.started_at DESC,s.id DESC
         ), scoped AS (
             SELECT l.source_key,l.mode,l.started_at,l.scan_status,count(*) AS expected_pages,
@@ -184,6 +98,13 @@ def read_source_tenders(conn):
         WITH seen AS (
             SELECT source_key,tender_id FROM source_observations WHERE tender_id IS NOT NULL
             UNION SELECT source_key,id FROM tenders
+            UNION
+            SELECT scope.key,o.tender_id FROM source_observations o
+            CROSS JOIN LATERAL jsonb_array_elements_text(
+                CASE WHEN jsonb_typeof(o.payload->'listed_buyer_scopes')='array'
+                     THEN o.payload->'listed_buyer_scopes' ELSE '[]'::jsonb END
+            ) AS scope(key)
+            WHERE o.tender_id IS NOT NULL
         )
         SELECT s.source_key,count(*) AS candidates,
             count(*) FILTER (WHERE EXISTS (SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed')) AS confirmed_equipment,
@@ -204,13 +125,7 @@ def recovery_action(automation, activity):
         return "Check the running scan in Scan Monitor."
     if activity.get("last_error"):
         return "Review the latest portal error in Scan Monitor."
-    return {
-        "manual_only": "Open the official portal and import the evidence.",
-        "shared_publication": "Use the monitored shared portal for current listings.",
-        "permission_required": "Manual official lookup or written portal permission is needed.",
-        "temporarily_unavailable": "Recheck official access before enabling collection.",
-        "automated_partial": "Validate the remaining listing scope.",
-    }.get(automation)
+    return None
 
 
 def discovery_methods(key):
@@ -223,8 +138,9 @@ def discovery_methods(key):
     }
     if key in institutional:
         return [institutional[key]]
-    if key in SCOPED_DISCOVERY:
-        return [SCOPED_DISCOVERY[key]]
+    scope = SOURCE_REGISTRY.get(key, {}).get("discovery_scope")
+    if scope:
+        return [scope]
     if key in PORTALS:
         return (["Rolling tenders and corrigenda", "Closing Today"]
                 + (["Closing within seven days"] if key in WEEK_SOURCES else [])
@@ -280,9 +196,11 @@ def read_source_requirements(conn):
     sources = {row["key"]: row for row in conn.execute(text(
         "SELECT key,name,url,status,detail,direct_opt_in FROM sources"
     )).mappings()}
-    validations = conn.execute(text("""
+    validations = conn.execute(text(f"""
         SELECT source_key,scan_id,page_key,url,completed_at,scope_limit,error_code,status,observation_count FROM scan_pages
-        WHERE completed_at IS NOT NULL OR error_code='CAPTCHA_REQUIRED' ORDER BY completed_at DESC NULLS LAST
+        WHERE (completed_at IS NOT NULL OR error_code='CAPTCHA_REQUIRED')
+          AND {automated_scan_sql('scan_pages.scan_id', full_coverage=True)}
+        ORDER BY completed_at DESC NULLS LAST
     """)).mappings()
     by_source = defaultdict(list)
     for page in validations:
@@ -306,7 +224,6 @@ def read_source_requirements(conn):
     """), {"scoped": sorted(NEW_OR_EXPANDED_INSTITUTIONAL_ROUTES)}).scalars())
     activity = read_source_activity(conn)
     counts = read_source_tenders(conn)
-    audits = source_audits()
     assistance = dict(conn.execute(text("""
         SELECT source_key,count(*) FROM scan_assistance WHERE status<>'resolved' GROUP BY source_key
     """)).all())
@@ -329,7 +246,9 @@ def read_source_requirements(conn):
     rows = []
     for key, (group, label) in by_key.items():
         source = sources.get(key)
-        audit = audits.get(key, {})
+        entry = SOURCE_REGISTRY.get(key, {})
+        audit_history = entry.get("audits", ())
+        audit = audit_history[-1] if audit_history else {}
         recent = activity.get(key, {})
         tenders = counts.get(key, {})
         pages = by_source[key]
@@ -337,9 +256,7 @@ def read_source_requirements(conn):
         pagination = any(listing_position(key, p["page_key"], p["url"])[1] > 0 for p in checked)
         opt_in_source = key in DIRECT_OPT_IN_SOURCES
         direct_opt_in = bool(opt_in_source and source and source["direct_opt_in"])
-        direct_enabled = bool(source and key in ADAPTERS
-                              and source["status"] not in {"manual_only", "permission_required", "user_disabled"}
-                              and (not opt_in_source or direct_opt_in))
+        direct_enabled = direct_available(key, source, ADAPTERS)
         automation = ("user_disabled" if key == "aiims-jammu" or source and source["status"] == "user_disabled" else
                       "implemented" if direct_enabled else
                       "manual_only" if source and source["status"] == "manual_only" else "unimplemented")
@@ -348,9 +265,9 @@ def read_source_requirements(conn):
             methods[checked_method(key, page["page_key"])].append(page)
         parent_key, _, shared_method = SHARED_LISTINGS.get(key, (None, None, None))
         scoped = scoped_listings.get(key, {})
-        shared = sources.get(parent_key) if key == "gmc-narnaul" or scoped else None
+        shared = (sources.get(parent_key) or SOURCE_REGISTRY.get(parent_key)) if parent_key else None
         health_check = chandigarh_health_pages[0] if key == "chandigarh-health" and chandigarh_health_pages else None
-        if shared:
+        if shared and scoped:
             tenders = scoped
         limits = []
         if scoped:
@@ -359,50 +276,55 @@ def read_source_requirements(conn):
                 limits.append("Site-specific active counts require a contractual destination and current legal evidence.")
         if health_check:
             limits.append("The GeM GMSH16 buyer query returned official results. Wider Chandigarh Health coverage remains unverified.")
-        alternatives = alternative_routes(key, sources, route_checks, buyer_matches, evaluated_at)
+        alternatives = alternative_routes(key, sources, route_checks, buyer_matches, scoped_listings, evaluated_at)
         coverage_mode = ("opt_in" if opt_in_source else "direct" if direct_enabled else
                          "mirror" if alternatives or shared else "manual")
         buyer = best_buyer.get(key)
         if buyer:
             limits.append(f"{buyer['observations']} saved observations match the exact buyer scope through {buyer['source_key']}.")
-        classification = audit.get("classification", "not_implemented")
+        classification = audit.get("classification", entry.get("initial_status", "not_implemented"))
         if classification not in CLASSIFICATIONS:
             classification = "not_implemented"
         if automation == "user_disabled":
             classification = "user_disabled"
         elif shared:
-            classification = "automated_partial" if key in {"aiims-kichha", "hnb-base-hospital"} else "shared_publication"
+            classification = "automated_partial" if scoped and key in {"aiims-kichha", "hnb-base-hospital"} else "shared_publication"
         elif health_check and classification == "not_implemented":
             classification = "automated_partial"
         elif automation == "implemented":
             evidence_required = key in NEW_OR_EXPANDED_INSTITUTIONAL_ROUTES
             classification = ("automated_validated" if any(p["observation_count"] for p in checked)
+                              and not recent.get("error_code")
                               and not recent.get("remaining_pages") and classification != "automated_partial"
                               and key != "bps-gmc"
                               and (not evidence_required or key in verified_original_sources)
                               else "automated_partial")
+        elif source and source["status"] == "permission_required":
+            classification = "permission_required"
         elif automation == "manual_only" and classification == "not_implemented":
             classification = "manual_only"
         if buyer and classification in {"not_implemented", "manual_only", "shared_publication"}:
             classification = "shared_publication"
-            if not shared and not checked:
-                tenders = buyer
         last_success = (scoped.get("last_seen") if shared else
                         health_check["completed_at"] if health_check else
                         checked[0]["completed_at"] if checked else None)
-        if buyer and (not last_success or buyer["last_seen"] > last_success):
+        if buyer and buyer["last_seen"] and (not last_success or buyer["last_seen"] > last_success):
             last_success = buyer["last_seen"]
         direct_pages = [p for (source_key, _), method_pages in route_checks.items()
                         if source_key == key for p in method_pages]
         held = [p for p in direct_pages if p["block_code"]]
         direct_restriction = (max(held, key=lambda p: p["started_at"])["block_code"] if held else None)
+        direct_last_success = checked[0]["completed_at"] if checked else None
         if classification == "user_disabled":
             access_state = "user_disabled"
         elif direct_restriction:
-            access_state = "partial" if any(not p["block_code"] for p in direct_pages) else "blocked"
-        elif not last_success:
-            access_state = "configured_unvalidated" if automation == "implemented" else classification
-        elif last_success < evaluated_at - timedelta(days=7):
+            access_state = "partial" if any(p["status"] == "completed" and not p["block_code"]
+                                            for p in direct_pages) else "blocked"
+        elif direct_enabled and recent.get("error_code"):
+            access_state = "partial" if recent.get("completed_pages") else "attempted_unverified"
+        elif not (direct_last_success if direct_enabled else last_success):
+            access_state = "configured_unvalidated" if direct_enabled else classification
+        elif (direct_last_success if direct_enabled else last_success) < evaluated_at - timedelta(days=7):
             access_state = "stale"
         elif checked and not any(p["observation_count"] for p in checked):
             access_state = "checked_empty"
@@ -410,10 +332,11 @@ def read_source_requirements(conn):
             access_state = "observed"
         rows.append({
             "key": key, "name": label, "group": group, "registered": source is not None,
-            "url": source["url"] if source else shared["url"] if shared else audit.get("url"),
+            "url": source["url"] if source else entry.get("url") or audit.get("url"),
+            "url_provenance": entry.get("provenance", {}).get("url"), "historical_audits": audit_history,
             "automation": "shared_listing" if shared or health_check or (buyer and not checked and automation != "user_disabled") else automation,
             "classification": classification,
-            "shared_with": parent_key if shared else "gem" if health_check else buyer["source_key"] if buyer and not checked else audit.get("shared_with"),
+            "shared_with": parent_key if shared else "gem" if health_check else buyer["source_key"] if buyer and not checked else entry.get("shared_with") or audit.get("shared_with"),
             "manual_check_date": audit.get("checked_date"),
             "unresolved_tasks": assistance.get(key, 0),
             "scan_scope": recent.get("mode"), "scan_started_at": recent.get("started_at"),
@@ -421,8 +344,10 @@ def read_source_requirements(conn):
             "remaining_pages": recent.get("remaining_pages", 0),
             "can_resume": direct_enabled and bool(recent.get("can_resume")),
             "candidates": tenders.get("candidates", 0), "confirmed_equipment": tenders.get("confirmed_equipment", 0),
-            "verified_active": tenders.get("verified_active", 0), "last_error": recent.get("last_error"),
-            "next_action": recovery_action(classification, recent),
+            "verified_active": tenders.get("verified_active", 0),
+            "last_error": recent.get("last_error") if direct_enabled else None,
+            "last_error_code": recent.get("error_code") if direct_enabled else None,
+            "next_action": recovery_action(classification, recent) if direct_enabled else None,
             "discovery_methods": [shared_method] if shared else discovery_methods(key),
             "method_checks": [{"method": method, "last_successful_validation": values[0]["completed_at"],
                                "pages_in_last_successful_scan": sum(p["scan_id"] == values[0]["scan_id"] for p in values)}
@@ -433,17 +358,25 @@ def read_source_requirements(conn):
                                       p["scan_id"] == health_check["scan_id"] for p in chandigarh_health_pages),
                               }] if health_check else []),
             "pagination_observed": pagination,
-            "document_route": key in AUTOMATIC_SOURCES, "primary_source_originals_saved": key in document_checks,
-            "corrigendum_route": automation != "user_disabled" and (key == "gem" or key in INSTITUTION_LISTINGS.values()),
-            "captcha_observed": key in {"hpmscl", "pgimer-chandigarh"} or any(p["error_code"] == "CAPTCHA_REQUIRED" for p in pages),
+            "document_route": direct_enabled and key in AUTOMATIC_SOURCES
+                and key not in {"gmc-srinagar-garhwal", "gmsh-sector16", "hmscl"},
+            "primary_source_originals_saved": key in document_checks,
+            "corrigendum_route": direct_enabled and (key == "gem" or any(
+                issuer == key and method not in REGIONAL_INSTITUTION_LISTINGS
+                for method, issuer in INSTITUTION_LISTINGS.items()
+            )),
+            # Preserve documented prior challenges without equating them to a live hold.
+            "captcha_observed": bool(entry.get("historical_captcha_observed"))
+                or any(p["error_code"] == "CAPTCHA_REQUIRED" for p in pages),
             "last_successful_validation": last_success,
             "capabilities": {
                 "coverage_mode": coverage_mode, "direct_opt_in": direct_opt_in, "direct_enabled": direct_enabled,
-                "official_url_identified": bool(source or shared or audit.get("url")),
+                "archive_only": entry.get("direct_policy") == "archive_only",
+                "official_url_identified": bool(source or entry.get("url")),
                 "search_configured": automation == "implemented" or bool(alternatives or shared or buyer),
                 "buyer_scope_configured": bool(alternatives or shared or buyer),
                 "listing_state": access_state,
-                "current_restriction": direct_restriction,
+                "current_restriction": direct_restriction if direct_enabled else None,
                 "last_successful_listing": last_success,
                 "pagination_observed": pagination,
                 "archive_pages_completed": sum(p["page_key"].startswith(("archive", "old-", "tender-archive", "quotation-archive"))
@@ -454,7 +387,8 @@ def read_source_requirements(conn):
             "limits": list(dict.fromkeys(limits
                 + [p["scope_limit"] for p in checked[:8] if p["scope_limit"]]
                 + ([source["detail"]] if source and source["detail"] else [])
-                + ([audit["detail"]] if audit.get("detail") else []))),
+                + ([entry["initial_detail"]] if not source and entry.get("initial_detail") else [])
+                + [evidence["detail"] for evidence in audit_history if evidence.get("detail")])),
         })
     return {"rows": rows, "totals": {"registered": sum(row["registered"] for row in rows),
             **{status: sum(row["classification"] == status for row in rows) for status in CLASSIFICATIONS}},

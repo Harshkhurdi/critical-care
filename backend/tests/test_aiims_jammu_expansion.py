@@ -75,8 +75,10 @@ def test_jammu_scan_reuses_exact_gem_owner_and_queues_verification(test_schema, 
     rows = parse_listing(tender_html(extra=f'<a href="{CORRIGENDUM}">Corrigendum 1</a>'), page)
     monkeypatch.setattr(adapter, "fetch", lambda spec: FetchedPage(rows, 1024, "listing", spec))
     with scans.transaction() as conn:
-        conn.execute("INSERT INTO sources(key,name,url) VALUES(%s,'AIIMS Jammu',%s),('gem','GeM','https://bidplus.gem.gov.in')",
-                     (SOURCE, page.url))
+        conn.execute("""
+            INSERT INTO sources(key,name,url,direct_opt_in)
+            VALUES(%s,'AIIMS Jammu',%s,true),('gem','GeM','https://bidplus.gem.gov.in',false)
+        """, (SOURCE, page.url))
         archived = conn.execute("""
             INSERT INTO tenders(identity_namespace,official_id,title,source_key,url)
             VALUES('aiims-jammu','GeM-Bidding-6905758-1.pdf','Historic capture','aiims-jammu',%s) RETURNING id
@@ -118,7 +120,7 @@ def test_jammu_identity_checkpoint_keeps_unknown_mirror_out_of_canonical_registe
         FetchedPage([{"reference": ref, "url": VENTILATOR}], 256, "document", spec)
     ))
     with scans.transaction() as conn:
-        conn.execute("INSERT INTO sources(key,name,url) VALUES(%s,'AIIMS Jammu',%s)", (SOURCE, page.url))
+        conn.execute("INSERT INTO sources(key,name,url,direct_opt_in) VALUES(%s,'AIIMS Jammu',%s,true)", (SOURCE, page.url))
         scan_id = scans.start_scan(conn, "quick", page_plan={SOURCE: [page]})
     assert scans_worker.process_one(uuid4())
     with scans.transaction() as conn:
@@ -144,7 +146,7 @@ def test_failed_jammu_original_keeps_sibling_checkpoints_available(test_schema, 
 
     monkeypatch.setattr(adapter, "fetch", timed_out)
     with scans.transaction() as conn:
-        conn.execute("INSERT INTO sources(key,name,url) VALUES(%s,'AIIMS Jammu',%s)", (SOURCE, PAGES[0].url))
+        conn.execute("INSERT INTO sources(key,name,url,direct_opt_in) VALUES(%s,'AIIMS Jammu',%s,true)", (SOURCE, PAGES[0].url))
         scans.start_scan(conn, "deep", page_plan={SOURCE: [first, second]})
     assert scans_worker.process_one(uuid4())
     with scans.transaction() as conn:

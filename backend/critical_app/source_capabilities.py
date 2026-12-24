@@ -2,85 +2,30 @@
 
 from collections import defaultdict
 from datetime import timedelta
+import json
+from pathlib import Path
 
 from sqlalchemy import text
 
 from critical_app.adapters.gem import ADVANCED, REGIONAL_BY_KEY
 from critical_app.adapters.nic_organisations import ORGANISATIONS
-from critical_app.adapters.punjab_haryana_buyers import EXACT_BUYER_BRANCHES
 
 
-DIRECT_OPT_IN_SOURCES = frozenset({
-    "aiims-jammu", "aiims-bathinda", "pgimer-chandigarh", "esic", "gmch-sector32", "tmc",
-    "haryana-medical-education", "haryana-health", "nhm-uttarakhand", "uttarakhand-health",
-})
-
-# Routes are explicit. Buyer-state searches and hospital consignees have different
-# scopes. National ministry results still need line-level delivery evidence.
-GEM_ALTERNATIVES = {
-    "phsc": ("punjab-health-systems",),
-    "aims-mohali": ("aims-mohali", "mohali", "sas-nagar"),
-    "pilbs-mohali": ("mohali", "sas-nagar"),
-    "punjab-health": ("punjab-health-systems",),
-    "pgimer-chandigarh": ("pgimer-chandigarh",),
-    "pgimer-satellites": ("pgimer-chandigarh", "sangrur"),
-    "hbch-punjab": ("tata-memorial-centre", "mohali", "sas-nagar", "sangrur"),
-    "tmc": ("tata-memorial-centre",),
-    "aiims-bathinda": ("bathinda",),
-    "aiims-nci-jhajjar": ("jhajjar",),
-    "aiims-jammu": ("samba", "jammu"),
-    "esic": ("esic", "esic-alternate"),
-    "esic-punjab-chandigarh": ("esic", "esic-alternate", "ludhiana", "chandigarh"),
-    "esic-haryana": ("esic", "esic-alternate", "faridabad"),
-    "bbmb-nangal": ("bbmb", "rupnagar"),
-    "northern-railway-firozpur": ("firozpur", "ferozepur"),
-    "jalandhar-defence-health": ("jalandhar",),
-    "gmch-sector32": ("gmch-chandigarh",),
-    "gmsh-sector16": ("chandigarh-gmsh16", "chandigarh-rks-gmsh16", "chandigarh-pmjay-gmsh16"),
-    "chandigarh-health": ("chandigarh-gmsh16", "chandigarh-rks-gmsh16", "chandigarh-pmjay-gmsh16"),
-    "gmc-nahan": ("gmc-nahan", "sirmaur"),
-    "gmc-hamirpur": ("hamirpur",),
-    "slbsgmch-nerchowk": ("mandi",),
-    "himachal-district-hospitals": ("chamba", "hamirpur", "mandi", "kullu", "sirmaur"),
-    "haryana-medical-education": ("haryana-medical-education",),
-    "nhm-uttarakhand": ("uttarakhand-health",),
-    "uttarakhand-health": ("uttarakhand-health",),
-    "gmc-doon": ("dehradun",),
-    "gmc-haldwani": ("nainital",),
-    "gmc-doda": ("jk-medical-supplies",),
-    "jk-district-hospitals": ("jammu", "samba", "srinagar-jk"),
-    "aiims-kichha": ("udham-singh-nagar", "udam-singh-nagar"),
-    "hnb-base-hospital": ("pauri-garhwal",),
+SOURCE_REGISTRY = {
+    entry["key"]: entry for entry in json.loads(
+        Path(__file__).with_name("source_registry.json").read_text(encoding="utf-8")
+    )["sources"]
 }
+DIRECT_OPT_IN_SOURCES = frozenset(
+    key for key, entry in SOURCE_REGISTRY.items() if entry["direct_policy"] in {"opt_in", "archive_only"}
+)
 
-NIC_ALTERNATIVES = {
-    "punjab-health": (("punjab-eproc", "health-and-family-welfare"),),
-    "punjab-district-hospitals": (("punjab-eproc", "health-and-family-welfare"),),
-    "hpmscl": (("hp-etenders", "medical-services"),),
-    "gmc-nahan": (("hp-etenders", "medical-education"),),
-    "gmc-hamirpur": (("hp-etenders", "medical-education"),),
-    "slbsgmch-nerchowk": (("hp-etenders", "medical-education"),),
-    "nhm-himachal": (("hp-etenders", "health-department"),),
-    "himachal-district-hospitals": (("hp-etenders", "health-department"),),
-    "nhm-uttarakhand": (("uttarakhand-etenders", "nhm"),),
-    "uttarakhand-health": (("uttarakhand-etenders", "medical-health"),),
-    "gmc-doon": (("uttarakhand-etenders", "gmc-doon"),),
-    "gmc-haldwani": (("uttarakhand-etenders", "gmc-haldwani"),),
-    "hnb-base-hospital": (("uttarakhand-etenders", "gmc-srinagar-garhwal"),),
-    "gmc-doda": (("jk-etenders", "health-and-medical-education"),),
-    "jk-district-hospitals": (("jk-etenders", "health-and-medical-education"),),
-    "chandigarh-health": (("chandigarh-etenders", "administration-health"),),
-    "gmsh-sector16": (("chandigarh-etenders", "administration-health"),),
-    "hbch-punjab": (("cppp", "tata-memorial-centre"),),
-    "tmc": (("cppp", "tata-memorial-centre"),),
-}
 
-GEM_RELATED_BUYERS = {
-    "bbmb-nangal": frozenset({"bbmb"}),
-    "gmc-doda": frozenset({"jk-medical-supplies"}),
-    "hbch-punjab": frozenset({"tata-memorial-centre"}),
-    "punjab-health": frozenset({"punjab-health-systems"}),
-}
+def direct_available(key, source, adapters):
+    policy = SOURCE_REGISTRY.get(key, {}).get("direct_policy", "configured")
+    return bool(source and key in adapters and policy in {"configured", "opt_in"}
+                and source["status"] not in {"manual_only", "permission_required", "user_disabled"}
+                and (policy != "opt_in" or source["direct_opt_in"]))
 
 
 def tagged_buyer_rows(conn):
@@ -159,7 +104,7 @@ def evidence_stages(conn):
 
 def read_route_checks(conn):
     # Imported here because scan planning also imports the source preferences.
-    from critical_app.scans import legacy_hites_gate_sql, scan_block_code_sql, scan_request_host_sql
+    from critical_app.scans import automated_scan_sql, legacy_hites_gate_sql, scan_block_code_sql, scan_request_host_sql
 
     result = defaultdict(list)
     for row in conn.execute(text(f"""
@@ -168,6 +113,7 @@ def read_route_checks(conn):
         FROM scan_pages p JOIN scans s ON s.id=p.scan_id
         LEFT JOIN scan_hosts h ON h.host={scan_request_host_sql()}
         {legacy_hites_gate_sql()}
+        WHERE {automated_scan_sql('s.id')}
         ORDER BY p.source_key,p.page_key,s.started_at DESC,s.id DESC
     """)).mappings():
         key = row["page_key"].split(":")[1] if row["page_key"].startswith("deep:regional-") else row["page_key"]
@@ -190,40 +136,57 @@ def scope_status(pages, now):
     return "configured_unvalidated", None
 
 
-def alternative_routes(key, catalog, checks, tagged, now):
+def alternative_routes(key, catalog, checks, tagged, scoped, now):
     routes = []
-    for query_key in GEM_ALTERNATIVES.get(key, ()):
-        if query_key not in REGIONAL_BY_KEY:
-            continue
-        _, query = REGIONAL_BY_KEY[query_key]
-        pages = sorted(checks[("gem", f"regional-{query_key}")], key=lambda p: p["started_at"], reverse=True)
-        newest = [p for p in pages if p["started_at"] == pages[0]["started_at"]] if pages else []
-        status, checked = scope_status(newest, now)
-        geographic = query.form == "consignee"
-        related = query_key in GEM_RELATED_BUYERS.get(key, ())
-        scope = "geographic_proxy" if geographic else "related_buyer" if related else "exact_buyer"
-        limit = {
-            "geographic_proxy": "State and city discovery. Verify the issuing institution and each equipment destination.",
-            "related_buyer": "The buyer publishes for a wider authority. Verify the facility and each equipment destination.",
-            "exact_buyer": "The publisher search names a buyer. Verify the equipment and its contractual consignee.",
-        }[scope]
-        routes.append({"publisher": "gem", "method": query.form, "query": query.value, "parent": query.parent,
-                       "url": ADVANCED, "scope": scope,
-                       "status": status, "last_successful_check": checked,
-                       "matches": None, "listing_pages": len(newest), "limit": limit})
-    nic = set(NIC_ALTERNATIVES.get(key, ()))
-    for (source, parent), branches in EXACT_BUYER_BRANCHES.items():
-        if key in branches.values():
-            nic.update((source, route) for route, name in ORGANISATIONS[source] if name == parent)
-    for source, route in sorted(nic):
-        page = f"organisation:{route}"
-        pages = checks[(source,page)]
-        status, checked = scope_status(pages, now)
-        seen = tagged.get((key, source))
-        if status in {"observed", "checked_empty"} and not seen:
-            status = "parent_checked"
-        routes.append({"publisher": source, "method": "organisation", "query": dict(ORGANISATIONS[source])[route],
-                       "parent": None, "url": pages[0]["url"] if pages else catalog.get(source, {}).get("url"),
-                       "status": status, "last_successful_check": checked, "matches": seen["observations"] if seen else 0,
-                       "listing_pages": len(pages), "limit": "The parent listing and saved exact buyer matches are separate."})
+    for route in SOURCE_REGISTRY.get(key, {}).get("mirrors", ()):
+        publisher, kind = route["publisher"], route["kind"]
+        details = {
+            "publisher": publisher, "parent": None,
+            "url": catalog.get(publisher, {}).get("url") or SOURCE_REGISTRY[publisher]["url"],
+            "matches": None, "listing_pages": 0, "last_successful_check": None,
+        }
+        if kind == "gem":
+            query_key = route["checkpoint"]
+            _, query = REGIONAL_BY_KEY[query_key]
+            pages = latest_group(checks.get(("gem", f"regional-{query_key}"), ()))
+            status, checked = scope_status(pages, now)
+            scope = ("geographic_proxy" if query.form == "consignee" else
+                     "related_buyer" if route.get("related_buyer") else "exact_buyer")
+            limit = {
+                "geographic_proxy": "State and city discovery. Verify the issuing institution and each equipment destination.",
+                "related_buyer": "The buyer publishes for a wider authority. Verify the facility and each equipment destination.",
+                "exact_buyer": "The publisher search names a buyer. Verify the equipment and its contractual consignee.",
+            }[scope]
+            details.update(method=query.form, query=query.value, parent=query.parent, url=ADVANCED, scope=scope,
+                           status=status, last_successful_check=checked, listing_pages=len(pages), limit=limit)
+        elif kind == "nic":
+            checkpoint = route["checkpoint"]
+            pages = checks.get((publisher, f"organisation:{checkpoint}"), ())
+            status, checked = scope_status(pages, now)
+            seen = tagged.get((key, publisher))
+            if status in {"observed", "checked_empty"} and not seen:
+                status = "parent_checked"
+            details.update(method="organisation", query=dict(ORGANISATIONS[publisher])[checkpoint],
+                           url=pages[0]["url"] if pages else details["url"] + "?page=FrontEndTendersByOrganisation&service=page",
+                           status=status, last_successful_check=checked, matches=seen["observations"] if seen else 0,
+                           listing_pages=len(pages), limit=route.get(
+                               "description", "Parent listing checks and exact buyer observations measure different scopes.",
+                           ))
+        elif kind == "shared":
+            saved = scoped.get(key, {})
+            details.update(method="shared_listing", query=route["description"],
+                           status="observed" if saved else "configured_unvalidated",
+                           last_successful_check=saved.get("last_seen"), matches=saved.get("observations", 0),
+                           limit="Check parent notices that name this specific institution or site.")
+        else:
+            details.update(method="manual_lookup", query=SOURCE_REGISTRY[publisher]["name"],
+                           status="manual_lookup", limit="Search the official publisher for the exact issuing authority and reference.")
+        if details["status"] == "blocked":
+            details["hold_reasons"] = sorted({page["block_code"] for page in pages if page["block_code"]})
+        routes.append(details)
     return routes
+
+
+def latest_group(pages):
+    newest = max((page["started_at"] for page in pages), default=None)
+    return [page for page in pages if page["started_at"] == newest]

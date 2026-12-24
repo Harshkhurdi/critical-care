@@ -141,3 +141,32 @@ def test_active_equipment_cells_require_delivery_of_the_same_line(test_schema, c
     with database_engine().begin() as conn:
         conn.execute(text("UPDATE tender_regions SET automatically_verified=false WHERE tender_id=:id"), {"id": tender})
     assert client.get("/overview").json()["counts"]["active"] == 0
+
+
+def test_assisted_capture_and_canary_do_not_replace_comprehensive_coverage(test_schema, client):
+    from critical_app import scans
+    migrate()
+    with scans.transaction() as conn:
+        conn.execute("INSERT INTO sources(key,name,url) VALUES ('hp-etenders','HP eTenders','https://hptenders.gov.in/nicgep/app')")
+        page = scans.adapters()["hp-etenders"].plan()[0]
+        original = scans.start_scan(conn, 'comprehensive', page_plan={"hp-etenders": [page]})
+        conn.execute("UPDATE scan_pages SET status='failed',attempts=1,error_code='TIMEOUT' WHERE scan_id=%s", (original,))
+        scans.settle(conn, original, 'queued')
+        for mode, marker in (("comprehensive", scans.ASSISTED_SCAN_MARKER), ("quick", "canary_scan")):
+            capture = conn.execute("""
+                INSERT INTO scans(mode,status,finished_at) VALUES(%s,'completed',clock_timestamp()) RETURNING id
+            """, (mode,)).fetchone()[0]
+            conn.execute("INSERT INTO scan_sources SELECT %s,key,key='hp-etenders' FROM sources", (capture,))
+            conn.execute("""
+                INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host,status,attempts,completed_at,observation_count)
+                VALUES(%s,'hp-etenders',%s,%s,%s,%s,'completed',1,clock_timestamp(),1)
+            """, (capture, page.key, page.number, page.url, scans.scan_request_host("hp-etenders", page)))
+            scans.event(conn, capture, marker, "Bounded observation fixture.")
+    coverage = client.get("/coverage/sources")
+    assert coverage.is_success, coverage.text
+    row = next(r for r in coverage.json()["rows"] if r["key"] == "hp-etenders")
+    assert row["remaining_pages"] == 1
+    assert row["last_successful_validation"] is None
+    matrix = client.get("/coverage/matrix")
+    assert matrix.is_success, matrix.text
+    assert matrix.json()["scope_scan"]["id"] == str(original)

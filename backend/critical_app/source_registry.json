@@ -1,0 +1,2623 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "key": "gem",
+      "name": "GeM All Bids",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://bidplus.gem.gov.in/all-bids",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "GeM ongoing bids. Each planned equipment search reads the first result page.",
+      "clear_stale_manual_only": true
+    },
+    {
+      "key": "gem-global",
+      "name": "GeM Global Tender Enquiry",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://bidplus-global.gem.gov.in/",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "cppp",
+      "name": "Central Public Procurement Portal",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "cppp-epublish",
+      "name": "CPPP ePublishing",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://eprocure.gov.in/epublish/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "punjab-eproc",
+      "name": "Punjab eProcurement",
+      "group": "National and state portals",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "chandigarh-etenders",
+      "name": "Chandigarh eTenders",
+      "group": "National and state portals",
+      "region": "chandigarh",
+      "url": "https://etenders.chd.nic.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "hp-etenders",
+      "name": "Himachal Pradesh eTenders",
+      "group": "National and state portals",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "jk-etenders",
+      "name": "Jammu and Kashmir eTenders",
+      "group": "National and state portals",
+      "region": "jammu-and-kashmir",
+      "url": "https://jktenders.gov.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "haryana-etenders",
+      "name": "Haryana eTenders",
+      "group": "National and state portals",
+      "region": "haryana",
+      "url": "https://etenders.hry.nic.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "uttarakhand-etenders",
+      "name": "Uttarakhand eTenders",
+      "group": "National and state portals",
+      "region": "uttarakhand",
+      "url": "https://uktenders.gov.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "esic",
+      "name": "Employees’ State Insurance Corporation",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://esic.gov.in/tenders",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "permission_required",
+      "initial_detail": "The ESIC copyright policy requires permission for reproduction. Use official CPPP and GeM alternatives.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "esic",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "esic-alternate",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "detail": "ESIC’s central Tenders register has issuer branches and bid PDFs. Its copyright policy requires permission for reproduction. Manually search CPPP by Employees State Insurance Corporation and branch, then check the bid and amendments.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "defence-eproc",
+      "name": "Defence eProcurement",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://defproc.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "MoD publishes hospital goods, including a neonatal ventilator for 174 Military Hospital. Use Advanced Search or Archive with a keyword and complete the displayed CAPTCHA. The identified client could not validate robots. No military unit location was inferred.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://defproc.gov.in/nicgep/app",
+          "classification": "manual_only",
+          "detail": "MoD publishes hospital goods, including a neonatal ventilator for 174 Military Hospital. Use Advanced Search or Archive with a keyword and complete the displayed CAPTCHA. The identified client could not validate robots. No military unit location was inferred.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "ireps",
+      "name": "Indian Railways eProcurement",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://www.ireps.gov.in/",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Railways documents anonymous Search E-Tenders and public documents. Open IREPS and select organisation, department, item and date. Direct robots verification failed. Verification-code instructions found for purchase orders apply to that search only. Equipment-specific current results and archive scope unverified.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.ireps.gov.in/",
+          "classification": "manual_only",
+          "detail": "Railways documents anonymous Search E-Tenders and public documents. Open IREPS and select organisation, department, item and date. Direct robots verification failed. Verification-code instructions found for purchase orders apply to that search only. Equipment-specific current results and archive scope unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "hll",
+      "name": "HLL Lifecare",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://www.lifecarehll.com/tender",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.lifecarehll.com/tender",
+          "classification": "automated_partial",
+          "detail": "Public current register with paginated titles, detail pages, amendments and document links. Quick reads page one. Deep reads pages one to four. Three regional packages link to original GeM bids for hospital equipment. Archives and current legal status need separate checks.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "hites",
+      "name": "HITES",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://hllhites.com/tenders/tender",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true,
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://hllhites.com/tenders/tender",
+          "classification": "manual_only",
+          "detail": "The public site has current tenders, archived tenders, procurement divisions and a separate award list. Archived hospital-equipment procurement is visible in the indexed site. The direct client received a page shell without tender titles. Use the visible site and follow its procurement documents.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "icmr",
+      "name": "Indian Council of Medical Research",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://www.icmr.gov.in/tenders",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.icmr.gov.in/tenders",
+          "classification": "not_implemented",
+          "detail": "The identified client retrieved the listing with official bid and extension PDFs. Search by title or last date and check linked documents and CPPP. Current checked items included ICMR-NIV computing, laboratory and renovation procurements. No configured equipment and target destination combination was validated on this page.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://www.icmr.gov.in/tenders",
+          "classification": "automated_partial",
+          "checked_date": "2026-11-29",
+          "detail": "Quick reads page one and Deep reads pages one through four of the institutional register. The reviewed capture has 50 entries per page. One general medical-equipment listing on page four, GEM/2026/B/8107271, is for the Mumbai institute. Earlier pages, separate CPPP and GeM publications, original schedules and delivery require further evidence."
+        }
+      ]
+    },
+    {
+      "key": "aiims-central",
+      "name": "Central AIIMS procurement",
+      "group": "National and state portals",
+      "region": null,
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "permission_required",
+      "initial_detail": "AIIMS New Delhi publishes a dated CPPP/GeM tender table, archive categories and corrigenda, including an NCI Jhajjar microscope extension. Its institutional policy requires prior approval for hyperlinks and reuse beyond downloading. Look up the issuing store and tender ID in CPPP or GeM.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "cppp",
+          "kind": "nic",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "aiims-new-delhi",
+          "description": "The AIIMS New Delhi organisation includes multiple stores. Verify the issuing store and consignee in the original. See 2026_AIMSD_927021_1."
+        },
+        {
+          "publisher": "gem",
+          "kind": "gem",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "aiims",
+          "related_buyer": true
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "detail": "AIIMS New Delhi publishes a dated CPPP/GeM tender table, archive categories and corrigenda, including an NCI Jhajjar microscope extension. Its institutional policy requires prior approval for hyperlinks and reuse beyond downloading. Look up the issuing store and tender ID in CPPP or GeM.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "pgimer-chandigarh",
+      "name": "PGIMER Chandigarh",
+      "group": "Punjab and Chandigarh",
+      "region": "chandigarh",
+      "url": "https://eprocure.gov.in/eprocure/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "historical_captcha_observed": "Legacy source_requirements.py coverage record and official source seed details (historical, not a current hold)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "manual_only",
+      "initial_detail": "PGIMER requires prior permission for website links to its institutional portal. The official CPPP organisation search requires CAPTCHA.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "pgimer-chandigarh",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "historical_captcha_observed": true
+    },
+    {
+      "key": "gmch-sector32",
+      "name": "GMCH Sector 32",
+      "group": "Punjab and Chandigarh",
+      "region": "chandigarh",
+      "url": "https://gmch.gov.in/public-forum/tendersupply-orders",
+      "registry_name": "Government Medical College and Hospital, Sector 32",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "permission_required",
+      "initial_detail": "The institutional copyright policy requires permission for reproduction. Use official Chandigarh eTenders and GeM alternatives.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "gmch-chandigarh",
+          "kind": "gem"
+        },
+        {
+          "publisher": "chandigarh-etenders",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://etenders.chd.nic.in/nicgep/app",
+          "classification": "permission_required",
+          "detail": "The college has public notices, an archive and historical supply orders, including an MRI-compatible multiparameter monitor. Its policy requires permission for reproduction. Use Chandigarh eTenders under Government Medical College and Hospital, then check the notice and corrigendum. Supply orders alone are historical.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "gmsh-sector16",
+      "name": "GMSH Sector 16",
+      "group": "Punjab and Chandigarh",
+      "region": "chandigarh",
+      "url": "https://chdpr.gov.in/advertisments/tenders",
+      "registry_name": "Government Multi Specialty Hospital, Sector 16",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "The public listing connector requires successful robots and TLS checks. Earlier application-client access could not be validated.",
+      "clear_stale_manual_only": true,
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh-gmsh16",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh-rks-gmsh16",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh-pmjay-gmsh16",
+          "kind": "gem"
+        },
+        {
+          "publisher": "chandigarh-etenders",
+          "kind": "nic",
+          "checkpoint": "administration-health"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://chdpr.gov.in/advertisments/tenders",
+          "classification": "temporarily_unavailable",
+          "detail": "Chandigarh Public Relations carries Director Health and Family Welfare GMSH-16 notices, including oxygen and vacuum point work. Chandigarh eTenders also names the hospital. The institutional listing’s robots endpoint returned HTTP 500. Search Health Department and GMSH-16 manually. Target device acquisition remains unverified.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://chdpr.gov.in/advertisments/tenders",
+          "classification": "temporarily_unavailable",
+          "checked_date": "2026-11-29",
+          "detail": "The Chandigarh Public Relations robots endpoint again returned HTTP 500 to the application client. The public index contains State Health Society notices and older oxygen and vacuum works. Chandigarh eTenders independently names the hospital as a site for renovation and mortuary maintenance. Use both official pages manually and check the exact issuer and purchased item."
+        }
+      ]
+    },
+    {
+      "key": "bfuhs",
+      "name": "BFUHS Faridkot",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://examination.bfuhsonline.ac.in/onlinetender/tenderview.aspx",
+      "registry_name": "Baba Farid University of Health Sciences, Faridkot",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true,
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.bfuhs.ac.in/tender/tender.asp",
+          "classification": "temporarily_unavailable",
+          "detail": "BFUHS’s historical list contains quotations and linked PDFs for Faridkot. The identified client could not connect to its robots endpoint. The current tender viewer linked by GGSMCH returned HTTP 404. Search the registered Punjab eProcurement BFUHS branch for original and revised schedules.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "punjab-eproc",
+          "checked_date": "2026-11-29",
+          "detail": "The university www robots check failed to connect, the apex tender archive returned HTTP 404, and the linked university viewer returned HTTP 404. Punjab eProcurement names Baba Farid University of Health Sciences under DMER and carries exact records including 2026_DMER_175084_1 and its elapsed revised October deadline. Use the BFUHS branch and check the original and corrigenda."
+        }
+      ]
+    },
+    {
+      "key": "gmc-patiala",
+      "name": "GMC Patiala",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://tenders.gmcpatiala.edu.in/",
+      "registry_name": "Government Medical College Patiala",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://tenders.gmcpatiala.edu.in/",
+          "classification": "not_implemented",
+          "detail": "Directly retrieved the dated tender table with linked files. It includes paediatric surgery instruments, amended notices and maintenance entries. Old rows display Active despite elapsed submission dates. No listed purchase of a configured device validated in this sample. Clinical specifications and amendments require review.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://tenders.gmcpatiala.edu.in/",
+          "classification": "automated_partial",
+          "checked_date": "2026-11-29",
+          "detail": "The college table returned 95 rows, 94 distinct observations and six observations sharing ambiguous document URLs. All distinct rows showed Active and the latest displayed closing date was 22 October 2026. The adapter records the dates and document links and requires independent status, tender identity and equipment evidence."
+        }
+      ]
+    },
+    {
+      "key": "gmc-amritsar",
+      "name": "GMC Amritsar",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://www.gmc.edu.in/notices",
+      "registry_name": "Government Medical College Amritsar",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true,
+      "mirrors": [
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.gmc.edu.in/notices",
+          "classification": "manual_only",
+          "detail": "The direct client retrieved a mixed News, Notices and Tenders page. The rendered register includes document identifiers, department filters and admissions. The official DMER tender list separately names Amritsar medical equipment. Inspect actual bid PDFs via the issuing department and Punjab eProcurement.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "ggsmch",
+      "name": "Guru Gobind Singh Medical College and Hospital",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://examination.bfuhsonline.ac.in/onlinetender/tenderview.aspx",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The college homepage returned the Tender/Quotations link to the BFUHS viewer. The viewer returned HTTP 404. The official Punjab eProcurement corrigendum 2026_DMER_175084_1 names an ABG machine rental for GGSMCH Faridkot. Its revised deadline was 10 October 2026 at 13:30 IST. Search the BFUHS branch and Faridkot to check later publications.",
+      "shared_with": "bfuhs",
+      "mirrors": [
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        },
+        {
+          "publisher": "bfuhs",
+          "kind": "shared",
+          "field": "listing_institution",
+          "description": "GGSMCH notices in the BFUHS register"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "temporarily_unavailable",
+          "detail": "The college’s Tender/Quotations menu links to BFUHS online tenders. The linked viewer returned HTTP 404. BFUHS publishes original bid documents for this hospital; Punjab eProcurement shows a BFUHS hospital-equipment notice and a date amendment on tender 2026_DMER_175084_1. Other publication channels remain possible.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "punjab-eproc",
+          "checked_date": "2026-11-29",
+          "detail": "The college homepage returned the Tender/Quotations link to the BFUHS viewer. The viewer returned HTTP 404. The official Punjab eProcurement corrigendum 2026_DMER_175084_1 names an ABG machine rental for GGSMCH Faridkot. Its revised deadline was 10 October 2026 at 13:30 IST. Search the BFUHS branch and Faridkot to check later publications."
+        }
+      ]
+    },
+    {
+      "key": "aims-mohali",
+      "name": "AIMS Mohali",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "registry_name": "Dr. B. R. Ambedkar State Institute of Medical Sciences, Mohali",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Punjab eProcurement identifies the exact Mohali institute branch. GeM offers a named buyer search.",
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "aims-mohali",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "mohali",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sas-nagar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "manual_only",
+          "detail": "Punjab eProcurement lists the Dr B R Ambedkar Institute Mohali branch under Medical Education and Research with an anaesthesia equipment purchase, technical and financial documents, and a separate corrigendum section. Search AIMS Mohali in the organisation register. A separate institutional equipment listing remains unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "phsc",
+      "name": "Punjab Health Systems Corporation",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Punjab eProcurement identifies the Medical Wing under Health and Family Welfare. GeM offers a named PHSC buyer search.",
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "punjab-health-systems",
+          "kind": "gem"
+        },
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "health-and-family-welfare"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "manual_only",
+          "detail": "Punjab Health System Corporation’s Medical Wing publishes dated tenders on Punjab eProcurement, including CCB electrical suction equipment and reference PHSC/Proc/CCB/2026/54. Use Health and Family Welfare → Punjab Health System Corporation → Medical Wing and check bid and corrigendum tabs. Independent exclusive coverage is unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "punjab-dmer",
+      "name": "Punjab Medical Education and Research",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The legacy departmental page contains the June 2013 Amritsar equipment item. Punjab eProcurement's public organisation index displayed seven department entries on 24 November. Select the named institution. AIMS Mohali anaesthesia machinery 2025_DMER_132584_1 and BFUHS for GGSMCH 2026_DMER_175084_1 establish earlier publication. The broader portal scan has limited public scope.",
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.punjabmedicaleducation.org/tenders.html",
+          "classification": "not_implemented",
+          "detail": "The department listing links to an Amritsar medical-equipment procurement dated June 2013 and older electronic tendering notices. Recent Punjab eProcurement entries identify DMER and its subordinate institutions. Current equipment coverage from the legacy departmental list was not established.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "punjab-eproc",
+          "checked_date": "2026-11-29",
+          "detail": "The legacy departmental page contains the June 2013 Amritsar equipment item. Punjab eProcurement's public organisation index displayed seven department entries on 24 November. Select the named institution. AIMS Mohali anaesthesia machinery 2025_DMER_132584_1 and BFUHS for GGSMCH 2026_DMER_175084_1 establish earlier publication. The broader portal scan has limited public scope."
+        }
+      ]
+    },
+    {
+      "key": "punjab-health",
+      "name": "Punjab Health and Family Welfare",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "registry_name": "Department of Health and Family Welfare, Punjab",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Punjab eProcurement publishes Medical Wing and State Health Agency branches under Health and Family Welfare.",
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "punjab-health-systems",
+          "kind": "gem",
+          "related_buyer": true
+        },
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "health-and-family-welfare"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eproc.punjab.gov.in/nicgep/app",
+          "classification": "manual_only",
+          "detail": "The state confirms the department and PHSC. Punjab eProcurement records identify the department’s Medical Wing and State Health Agency branches. Direct robots verification for health.punjab.gov.in was inconclusive. Select the issuing branch and inspect original and amended schedules.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "nhm-punjab",
+      "name": "NHM Punjab",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://nhm.punjab.gov.in/nhmwebsite/tender.php",
+      "registry_name": "National Health Mission, Punjab",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://nhm.punjab.gov.in/nhmwebsite/tender.php",
+          "classification": "not_implemented",
+          "detail": "Directly retrieved the NHM Active and Closed Tender sections with PDFs, date extensions, corrigenda and pre-bid proceedings. The sample concerns auditors, mobile connections, printers and services. Punjab eProcurement separately lists SHS/NHM/Pb/2024/03. No target-device purchase demonstrated in the inspected list.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://nhm.punjab.gov.in/nhmwebsite/tender.php",
+          "classification": "automated_partial",
+          "checked_date": "2026-11-29",
+          "detail": "The public Active and Closed sections returned 11 and 13 observations respectively. The reviewed rows yielded no configured equipment candidate. Section placement is listing context. Check exact dates, documents and independently published State Health Society bids in Punjab eProcurement."
+        }
+      ]
+    },
+    {
+      "key": "pgimer-satellites",
+      "name": "PGIMER satellite centres",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "permission_required",
+      "initial_detail": "PGIMER’s institutional list names Sangrur works. CPPP ePublishing lists a PGIMER purchase of CSSD equipment for the Sangrur satellite. The institutional hyperlink policy requires permission. Use the CPPP organisation and search Sangrur or the named satellite, then inspect the exact scope and consignee.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "pgimer-chandigarh",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sangrur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "detail": "PGIMER’s institutional list names Sangrur works. CPPP ePublishing lists a PGIMER purchase of CSSD equipment for the Sangrur satellite. The institutional hyperlink policy requires permission. Use the CPPP organisation and search Sangrur or the named satellite, then inspect the exact scope and consignee.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "esic-punjab-chandigarh",
+      "name": "ESIC in Punjab and Chandigarh",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "permission_required",
+      "initial_detail": "ESIC publishes a dated Ludhiana tender PDF naming the medical college and hospital, and its national register identifies issuing offices. Institutional reproduction requires permission. Search CPPP or GeM by ESIC and Ludhiana or Chandigarh. The reviewed Ludhiana bid was for maintenance.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "esic",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "esic-alternate",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "ludhiana",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "detail": "ESIC publishes a dated Ludhiana tender PDF naming the medical college and hospital, and its national register identifies issuing offices. Institutional reproduction requires permission. Search CPPP or GeM by ESIC and Ludhiana or Chandigarh. The reviewed Ludhiana bid was for maintenance.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "pilbs-mohali",
+      "name": "Punjab Institute of Liver and Biliary Sciences, Mohali",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Punjab eProcurement publishes PILBS under Medical Education and Research. The Mohali and SAS Nagar GeM filters are geographic discovery.",
+      "discovery_scope": "Punjab eProcurement · exact PILBS buyer under Medical Education and Research",
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "mohali",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sas-nagar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ]
+    },
+    {
+      "key": "bbmb-nangal",
+      "name": "Bhakra Beas Management Board, Nangal",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://bidplus.gem.gov.in/advance-search",
+      "registry_name": "Bhakra Beas Management Board Hospital, Nangal",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The GeM search names the board. Confirm the hospital and exact Nangal consignee in the published equipment schedule.",
+      "discovery_scope": "GeM · BBMB buyer under the Ministry of Power and a separately checked Nangal hospital consignee",
+      "shared_with": "gem",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "bbmb",
+          "kind": "gem",
+          "related_buyer": true
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "rupnagar",
+          "kind": "gem"
+        }
+      ]
+    },
+    {
+      "key": "northern-railway-firozpur",
+      "name": "Northern Railway Firozpur Division",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://nr.indianrailways.gov.in/ministry/our-division/preview/921",
+      "provenance": {
+        "url": "docs/master-remediation-sources.md",
+        "shared_route": "docs/master-remediation-sources.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "discovery_scope": "GeM · Firozpur and Ferozepur consignee searches with exact Railway hospital review",
+      "shared_with": "ireps",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "firozpur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "ferozepur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "ireps",
+          "kind": "manual",
+          "provenance": "docs/master-remediation-sources.md"
+        }
+      ]
+    },
+    {
+      "key": "jalandhar-defence-health",
+      "name": "Jalandhar defence medical facilities",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://defproc.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/master-remediation-sources.md",
+        "shared_route": "docs/master-remediation-sources.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "discovery_scope": "GeM · Jalandhar consignee search with exact Military Hospital review",
+      "shared_with": "defence-eproc",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "jalandhar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "defence-eproc",
+          "kind": "manual",
+          "provenance": "docs/master-remediation-sources.md"
+        }
+      ]
+    },
+    {
+      "key": "punjab-district-hospitals",
+      "name": "Punjab government district hospitals",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eproc.punjab.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/master-remediation-sources.md",
+        "shared_route": "docs/master-remediation-sources.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "discovery_scope": "Punjab eProcurement · PHSC Medical Wing with exact hospital names where published",
+      "shared_with": "punjab-eproc",
+      "mirrors": [
+        {
+          "publisher": "punjab-eproc",
+          "kind": "nic",
+          "checkpoint": "health-and-family-welfare"
+        }
+      ]
+    },
+    {
+      "key": "chandigarh-health",
+      "name": "Chandigarh Administration Health Department",
+      "group": "Punjab and Chandigarh",
+      "region": "chandigarh",
+      "url": "https://etenders.chd.nic.in/nicgep/app",
+      "provenance": {
+        "url": "docs/master-remediation-sources.md",
+        "shared_route": "docs/master-remediation-sources.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "discovery_scope": "GeM · exact GMSH16 buyer in Chandigarh and Chandigarh eTenders · GMSH Sector 16 branch",
+      "shared_with": "chandigarh-etenders",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh-gmsh16",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh-rks-gmsh16",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "chandigarh-pmjay-gmsh16",
+          "kind": "gem"
+        },
+        {
+          "publisher": "chandigarh-etenders",
+          "kind": "nic",
+          "checkpoint": "administration-health"
+        }
+      ]
+    },
+    {
+      "key": "hbch-punjab",
+      "name": "Homi Bhabha Cancer Hospital and Research Centre",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "registry_name": "Homi Bhabha Cancer Hospital and Research Centre, Punjab",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "CPPP publishes the exact TMC Mohali branch. Confirm the specific Mullanpur or Sangrur consignee in the original schedule.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "tata-memorial-centre",
+          "kind": "gem",
+          "related_buyer": true
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "mohali",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sas-nagar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sangrur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "nic",
+          "checkpoint": "tata-memorial-centre"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "manual_only",
+          "detail": "Tata Memorial Centre hosts first-party notices and rebroadcasts CPPP IDs for Punjab units. HBCH Mullanpur’s purchase department lists CPP 2025_TMC_878513_1 for laundry equipment at Sangrur. Search HBCH, Mullanpur and Sangrur separately. Target-equipment purchase, exclusive publication and current coverage remain unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "tmc",
+      "name": "Tata Memorial Centre",
+      "group": "Punjab and Chandigarh",
+      "region": null,
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "permission_required",
+      "initial_detail": "The institutional reproduction policy requires permission. CPPP publishes the Mohali branch of Tata Memorial Centre.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "tata-memorial-centre",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "nic",
+          "checkpoint": "tata-memorial-centre"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "temporarily_unavailable",
+          "detail": "Tata Memorial’s official tender-detail pages have tender IDs, dates and links. The inspected Mullanpur notice names both TMC and CPPP. The identified client could not connect to tmc.gov.in to verify robots. Use the Tata Memorial Centre organisation in CPPP and inspect the unit and location.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "checked_date": "2026-11-29",
+          "detail": "The institutional homepage and public tender data responded. Tata Memorial Centre's policy requires permission before reproducing portal content. CPPP independently publishes the TMC Mohali branch, including historical video laryngoscope and bronchoscope record 2026_TMC_908131_1. Use CPPP for official originals, amendments and stages while permission for institutional reuse is unresolved."
+        }
+      ]
+    },
+    {
+      "key": "aiims-bathinda",
+      "name": "AIIMS Bathinda",
+      "group": "Punjab and Chandigarh",
+      "region": "punjab",
+      "url": "https://aiimsbathinda.edu.in/ProcurementTypes.aspx",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "manual_only",
+      "initial_detail": "The institution's published policy requires permission for automated reuse. Direct access is available through the institution.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "bathinda",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ]
+    },
+    {
+      "key": "hpmscl",
+      "name": "Himachal Pradesh Medical Services Corporation",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "registry_name": "Himachal Pradesh Medical Services Corporation Limited",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md",
+        "historical_captcha_observed": "Legacy source_requirements.py coverage record and official source seed details (historical, not a current hold)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The official Himachal Pradesh eTenders organisation search requires CAPTCHA. The eTenders landing page separately provides a rolling sample.",
+      "shared_with": "hp-etenders",
+      "mirrors": [
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "medical-services"
+        }
+      ],
+      "historical_captcha_observed": true
+    },
+    {
+      "key": "aiims-bilaspur",
+      "name": "AIIMS Bilaspur",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://aiimsbilaspur.edu.in/index.php/procurement/tender/gem",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "igmc-shimla",
+      "name": "IGMC Shimla",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://igmcshimla.edu.in/meta/meta_tender.jsp",
+      "registry_name": "Indira Gandhi Medical College and Hospital, Shimla",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "rpgmc-tanda",
+      "name": "Dr. RPGMC Tanda",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://rpgmc.ac.in/tenders/",
+      "registry_name": "Dr. Rajendra Prasad Government Medical College, Tanda",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true
+    },
+    {
+      "key": "slbsgmch-nerchowk",
+      "name": "SLBSGMCH Nerchowk",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://www.slbsgmchmandi.com/tender",
+      "registry_name": "Shri Lal Bahadur Shastri Government Medical College and Hospital, Nerchowk",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "The public listing connector requires successful robots and TLS checks. Earlier application-client access could not be validated.",
+      "clear_stale_manual_only": true,
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "mandi",
+          "kind": "gem"
+        },
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ]
+    },
+    {
+      "key": "gmc-nahan",
+      "name": "GMC Nahan",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "registry_name": "Dr. Yashwant Singh Parmar Government Medical College, Nahan",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The verified tender notices are published in Himachal Pradesh eTenders under the Directorate of Medical Education and Research. Use its manual organization workflow.",
+      "shared_with": "hp-etenders",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "gmc-nahan",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sirmaur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ]
+    },
+    {
+      "key": "gmc-chamba",
+      "name": "GMC Chamba",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://gmcchamba.edu.in/tenders/",
+      "registry_name": "Government Medical College, Chamba",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true
+    },
+    {
+      "key": "gmc-hamirpur",
+      "name": "GMC Hamirpur",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://www.rgmchamirpur.org/index.php",
+      "registry_name": "Dr. Radhakrishnan Government Medical College, Hamirpur",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The district-linked institutional site returned a browser access challenge and its robots endpoint redirected. Use Himachal Pradesh eTenders to look up this authority manually.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "hamirpur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ]
+    },
+    {
+      "key": "aimss",
+      "name": "Atal Institute of Medical Super Specialities",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The Himachal Pradesh gazette confirms the institute at Chamiana. Himachal Pradesh eTenders lists AIMSS under the Directorate of Medical Education and Research. Observed surgical supplies notice 2026_AIMS_143917_1. Historical ultrasound tender 2025_AIMS_100627_1 lists a tender PDF and BOQ with an elapsed download window. The public organisation scope is limited to displayed notices.",
+      "shared_with": "hp-etenders",
+      "mirrors": [
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "medical-education",
+          "description": "Only the Atal Institute of Medical Super Specialities Shimla branch identifies AIMSS. See 2025_AIMS_100627_1."
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+          "classification": "shared_publication",
+          "shared_with": "hp-etenders",
+          "detail": "The Himachal Pradesh gazette confirms the institute at Chamiana. Himachal Pradesh eTenders lists AIMSS under the Directorate of Medical Education and Research. Observed surgical supplies notice 2026_AIMS_143917_1. Historical ultrasound tender 2025_AIMS_100627_1 lists a tender PDF and BOQ with an elapsed download window. The public organisation scope is limited to displayed notices.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "kamla-nehru",
+      "name": "Kamla Nehru State Hospital",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The IGMC citizen charter identifies the Shimla state hospital. Himachal Pradesh eTenders lists its tenders under the Directorate of Medical Education and Research and IGMC (MS KNSH M and C Shimla), including surgical consumables 2026_IGMC1_148522_1 and historical neonatal transport incubator 2026_IGMC1_146986_1. Historic and amended notices require separate checks.",
+      "shared_with": "hp-etenders",
+      "mirrors": [
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "medical-education",
+          "description": "Only IGMC Shimla’s MS KNSH M and C Shimla branch identifies this hospital. See 2026_IGMC1_146986_1."
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+          "classification": "shared_publication",
+          "shared_with": "hp-etenders",
+          "detail": "The IGMC citizen charter identifies the Shimla state hospital. Himachal Pradesh eTenders lists its tenders under the Directorate of Medical Education and Research and IGMC (MS KNSH M and C Shimla), including surgical consumables 2026_IGMC1_148522_1 and historical neonatal transport incubator 2026_IGMC1_146986_1. Historic and amended notices require separate checks.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "nhm-himachal",
+      "name": "NHM Himachal Pradesh",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://nhm.hp.gov.in/tender",
+      "registry_name": "National Health Mission, Himachal Pradesh",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The public tender and old-tender pages opened, but the identified direct client received HTTP 403 for robots.txt.",
+      "mirrors": [
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "health-department"
+        }
+      ]
+    },
+    {
+      "key": "himachal-health",
+      "name": "Himachal Pradesh Health Department",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The Department of Health and Family Welfare links its Online Tenders to Himachal Pradesh eTenders, and published bidding instructions direct readers there for amendments. The department was absent from the default organisation index on the live check. Its filtered search requires CAPTCHA.",
+      "shared_with": "hp-etenders",
+      "mirrors": [
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "health-department"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+          "classification": "shared_publication",
+          "shared_with": "hp-etenders",
+          "detail": "The Department of Health and Family Welfare links its Online Tenders to Himachal Pradesh eTenders, and published bidding instructions direct readers there for amendments. The department was absent from the default organisation index on the live check. Its filtered search requires CAPTCHA.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "himachal-medical-education",
+      "name": "Himachal Pradesh Medical Education",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The Directorate's own expression-of-interest and notice pages mainly show education and staffing notices. The state eTenders default organisation link returned 26 procurement rows, including Chamba C-arm 2026_GMCC_148679_1. Deep and Comprehensive scans monitor this public scope. Tender originals and current legal status require separate checks.",
+      "shared_with": "hp-etenders",
+      "mirrors": [
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+          "classification": "shared_publication",
+          "shared_with": "hp-etenders",
+          "detail": "The Directorate's own expression-of-interest and notice pages mainly show education and staffing notices. The state eTenders default organisation link returned 26 procurement rows, including Chamba C-arm 2026_GMCC_148679_1. Deep and Comprehensive scans monitor this public scope. Tender originals and current legal status require separate checks.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "himachal-district-hospitals",
+      "name": "Himachal Pradesh government district hospitals",
+      "group": "Himachal Pradesh",
+      "region": "himachal-pradesh",
+      "url": "https://dduzhshimla.hp.gov.in/tenders/",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "DDU Zonal Hospital Shimla displayed a historical medicine shop tender and correction. Its robots endpoint denied the application client. The Kullu district archive publishes a separate PPP medical laboratory procurement and corrigendum. Search district and hospital notice sections alongside Himachal Pradesh eTenders. The district cohort has no verified statewide institutional listing.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "chamba",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "hamirpur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "mandi",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "kullu",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "sirmaur",
+          "kind": "gem"
+        },
+        {
+          "publisher": "hp-etenders",
+          "kind": "nic",
+          "checkpoint": "health-department"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://dduzhshimla.hp.gov.in/tenders/",
+          "classification": "manual_only",
+          "detail": "DDU Zonal Hospital Shimla displayed a historical medicine shop tender and correction. Its robots endpoint denied the application client. The Kullu district archive publishes a separate PPP medical laboratory procurement and corrigendum. Search district and hospital notice sections alongside Himachal Pradesh eTenders. The district cohort has no verified statewide institutional listing.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "hmscl",
+      "name": "Haryana Medical Services Corporation",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://hmscl.org.in/Page.aspx?slug=equipment-instruments",
+      "registry_name": "Haryana Medical Services Corporation Limited",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Approved equipment rate contract connector configured. Original tender schedules and consignees require separate evidence.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true,
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "checkpoint": "board-health-buyers"
+        }
+      ]
+    },
+    {
+      "key": "pgims-rohtak",
+      "name": "PGIMS Rohtak",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://uhsr.ac.in/tenders",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "UHSR hosts official tender originals issued by PGIMS, and GeM independently publishes the verified PGIMS infusion pump bid GEM/2026/B/8319460. The legacy PGIMS site and its robots endpoint timed out for the direct client.",
+      "shared_with": "uhsr-rohtak",
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "checkpoint": "government-health-buyers"
+        },
+        {
+          "publisher": "uhsr-rohtak",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://uhsr.ac.in/tenders",
+          "classification": "shared_publication",
+          "shared_with": "uhsr-rohtak",
+          "detail": "UHSR hosts official tender originals issued by PGIMS, and GeM independently publishes the verified PGIMS infusion pump bid GEM/2026/B/8319460. The legacy PGIMS site and its robots endpoint timed out for the direct client.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "uhsr-rohtak",
+      "name": "University of Health Sciences Rohtak",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://uhsr.ac.in/tenders",
+      "registry_name": "University of Health Sciences, Rohtak",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true
+    },
+    {
+      "key": "aiims-nci-jhajjar",
+      "name": "AIIMS NCI Jhajjar",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "permission_required",
+      "initial_detail": "The central AIIMS tender list returned NCI Jhajjar procurement and date extension notices that identify GeM or CPPP bids. AIIMS policy allows downloads and requires approval for other use and inbound website links. GeM and CPPP offer separate issuer routes.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "jhajjar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "detail": "The central AIIMS tender list returned NCI Jhajjar procurement and date extension notices that identify GeM or CPPP bids. AIIMS policy allows downloads and requires approval for other use and inbound website links. GeM and CPPP offer separate issuer routes.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "kcgmc-karnal",
+      "name": "KCGMC Karnal",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://kcgmc.edu.in/Tender/Tender",
+      "registry_name": "Kalpana Chawla Government Medical College, Karnal",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true,
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "checkpoint": "government-health-buyers"
+        }
+      ]
+    },
+    {
+      "key": "mamc-agroha",
+      "name": "MAMC Agroha",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://mamc.edu.in/tenders/",
+      "registry_name": "Maharaja Agrasen Medical College, Agroha",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The college tender index is published. Previous application requests received HTTP 403 at robots.txt. Haryana eTenders independently publishes the exact college buyer.",
+      "discovery_scope": "Haryana eTenders · exact Maharaja Agrasen Medical College buyer branch",
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "checkpoint": "government-health-buyers"
+        }
+      ]
+    },
+    {
+      "key": "bps-gmc",
+      "name": "BPS Government Medical College",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://bpsgmckhanpur.ac.in/news-details.aspx",
+      "registry_name": "Bhagat Phool Singh Government Medical College for Women, Khanpur Kalan",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true,
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "checkpoint": "government-health-buyers"
+        }
+      ]
+    },
+    {
+      "key": "shkm-gmc",
+      "name": "SHKM Government Medical College",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://gmcmewat.ac.in/Tender",
+      "registry_name": "SHKM Government Medical College, Nuh and GMC Narnaul notices",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "gmc-narnaul",
+      "name": "Government Medical College Narnaul",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://gmcmewat.ac.in/Tender",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "shared_with": "shkm-gmc",
+      "mirrors": [
+        {
+          "publisher": "shkm-gmc",
+          "kind": "shared",
+          "field": "listing_institution",
+          "description": "Narnaul notices published by SHKM"
+        }
+      ]
+    },
+    {
+      "key": "esic-haryana",
+      "name": "ESIC in Haryana",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://eprocure.gov.in/eprocure/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "permission_required",
+      "initial_detail": "Official ESIC Faridabad PDFs show ICU and orthopaedic equipment tenders, and some notices identify CPPP as a parallel route. ESIC requires permission to reproduce its material. The separate Haryana state ESI current and archive categories displayed no notices.",
+      "shared_with": "cppp",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "esic",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "esic-alternate",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "faridabad",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://eprocure.gov.in/eprocure/app",
+          "classification": "permission_required",
+          "detail": "Official ESIC Faridabad PDFs show ICU and orthopaedic equipment tenders, and some notices identify CPPP as a parallel route. ESIC requires permission to reproduce its material. The separate Haryana state ESI current and archive categories displayed no notices.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "haryana-medical-education",
+      "name": "Directorate of Medical Education and Research, Haryana",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://dmer.haryana.gov.in/site/Dmer/tender",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "permission_required",
+      "initial_detail": "The website's Copyright Policy requires permission to reproduce material. Its tender page links to Haryana eProcurement.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "haryana-medical-education",
+          "kind": "gem"
+        },
+        {
+          "publisher": "haryana-etenders",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ]
+    },
+    {
+      "key": "haryana-health",
+      "name": "Haryana state health departments",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://haryanahealth.gov.in/notice-category/tenders/",
+      "registry_name": "Department of Health, Haryana",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "permission_required",
+      "initial_detail": "The department's reproduction policy requires permission. Use the issuing branch in Haryana eTenders.",
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "government-health-buyers",
+          "description": "Only Health department Civil Surgeons in Hisar, Faridabad, Gurgaon and Panipat are included. District notices do not establish statewide coverage."
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://haryanahealth.gov.in/notice-category/tenders/",
+          "classification": "permission_required",
+          "detail": "The Health Department's current tender list showed one care-support notice. Its archive showed five entries including a historical diagnostic screening tender with a Haryana eTenders ID. The department requires prior permission for material reproduction.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "haryana-district-hospitals",
+      "name": "Haryana government district hospitals",
+      "group": "Haryana",
+      "region": "haryana",
+      "url": "https://etenders.hry.nic.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Official notices establish direct Civil Surgeon publishing in the state portal and HMSCL procurement for Civil Hospital Ambala. The public organisation index had only broad Haryana Government and Haryana Board Corporation entries. Existing state discovery is partial and district-wide coverage remains unverified.",
+      "shared_with": "haryana-etenders",
+      "mirrors": [
+        {
+          "publisher": "haryana-etenders",
+          "kind": "nic",
+          "checkpoint": "government-health-buyers"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://etenders.hry.nic.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+          "classification": "shared_publication",
+          "shared_with": "haryana-etenders",
+          "detail": "Official notices establish direct Civil Surgeon publishing in the state portal and HMSCL procurement for Civil Hospital Ambala. The public organisation index had only broad Haryana Government and Haryana Board Corporation entries. Existing state discovery is partial and district-wide coverage remains unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "aiims-rishikesh",
+      "name": "AIIMS Rishikesh",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://aiimsrishikesh.edu.in/a1_1/?page_id=2525",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified."
+    },
+    {
+      "key": "nhm-uttarakhand",
+      "name": "NHM Uttarakhand",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://nhm.uk.gov.in/notice-category/tenders/",
+      "registry_name": "National Health Mission, Uttarakhand",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "manual_only",
+      "initial_detail": "The current and archived listings displayed zero notices. The published policy requires permission for material reproduction.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "uttarakhand-health",
+          "kind": "gem"
+        },
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "nhm"
+        }
+      ]
+    },
+    {
+      "key": "uttarakhand-medical-education",
+      "name": "Department of Medical Education",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://medicaleducation.uk.gov.in/tenders/",
+      "registry_name": "Department of Medical Education, Uttarakhand",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The reviewed listing displayed two library procurement links. The published policy requires permission for material reproduction."
+    },
+    {
+      "key": "uttarakhand-health",
+      "name": "Directorate of Medical Health and Family Welfare",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://health.uk.gov.in/notice-category/tenders/",
+      "registry_name": "Department of Medical Health and Family Welfare, Uttarakhand",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "opt_in",
+      "initial_status": "manual_only",
+      "initial_detail": "The current and archived listings displayed zero notices. The published policy requires permission for material reproduction.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "uttarakhand-health",
+          "kind": "gem"
+        },
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "medical-health"
+        }
+      ]
+    },
+    {
+      "key": "aiims-kichha",
+      "name": "AIIMS Kichha delivery site",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://aiimsrishikesh.edu.in/a1_1/?page_id=2525",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "discovery_scope": "AIIMS Rishikesh · exact campus listing and independent contractual consignee evidence",
+      "shared_with": "aiims-rishikesh",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "udham-singh-nagar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "udam-singh-nagar",
+          "kind": "gem"
+        },
+        {
+          "publisher": "aiims-rishikesh",
+          "kind": "shared",
+          "field": "listed_delivery_scope",
+          "description": "Explicit Kichha listings at AIIMS Rishikesh"
+        }
+      ]
+    },
+    {
+      "key": "hnb-base-hospital",
+      "name": "HNB Base Hospital",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://vcsgsrinagar.org/page/tendor",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "Check the named authority and tender documents through its reviewed official publication route.",
+      "discovery_scope": "Uttarakhand eTenders · Garhwal medical college buyer with separate HNB delivery review",
+      "shared_with": "gmc-srinagar-garhwal",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "pauri-garhwal",
+          "kind": "gem"
+        },
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "gmc-srinagar-garhwal"
+        },
+        {
+          "publisher": "gmc-srinagar-garhwal",
+          "kind": "shared",
+          "field": "listing_institution",
+          "description": "Explicit HNB Base Hospital notices"
+        }
+      ]
+    },
+    {
+      "key": "gmc-doon",
+      "name": "Government Doon Medical College",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://gdmcuk.com/tenders/",
+      "registry_name": "Government Doon Medical College, Dehradun",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The institutional tenders page displays Coming soon. Government Doon Medical College also publishes tenders through Uttarakhand eTenders.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "dehradun",
+          "kind": "gem"
+        },
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "gmc-doon"
+        }
+      ]
+    },
+    {
+      "key": "gmc-haldwani",
+      "name": "GMC Haldwani",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://medicaleducation.uk.gov.in/gmc-haldwani/",
+      "registry_name": "Government Medical College, Haldwani",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The state directory confirms the college and its named legacy website. The college domains did not provide an accessible listing to the direct client. The college publishes in Uttarakhand eTenders.",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "nainital",
+          "kind": "gem"
+        },
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "gmc-haldwani"
+        }
+      ]
+    },
+    {
+      "key": "gmc-srinagar-garhwal",
+      "name": "GMC Srinagar Garhwal",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://vcsgsrinagar.org/page/tendor",
+      "registry_name": "Veer Chandra Singh Garhwali Government Institute of Medical Science and Research",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true,
+      "mirrors": [
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "gmc-srinagar-garhwal"
+        }
+      ]
+    },
+    {
+      "key": "gmc-almora",
+      "name": "Government Medical College Almora",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://ssjgimsralmora.org/tenders.html",
+      "registry_name": "Soban Singh Jeena Government Institute of Medical Science and Research, Almora",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true
+    },
+    {
+      "key": "hnbumu",
+      "name": "HNB Uttarakhand Medical Education University",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://hnbumu.ac.in/tenders.html",
+      "registry_name": "Hemwati Nandan Bahuguna Uttarakhand Medical Education University",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true
+    },
+    {
+      "key": "uttarakhand-district-hospitals",
+      "name": "Uttarakhand government district hospitals",
+      "group": "Uttarakhand",
+      "region": "uttarakhand",
+      "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The Uttarakhand state portal's public CMS Govt. Base Hospital Kotdwar listing returned four notices, including radiology film supplies 2026_GBHK0_102698_1. The corresponding historical 2025 film procurement has an official cancellation. The automated route covers the named buyer's displayed notices. Other hospitals require separate checks.",
+      "shared_with": "uttarakhand-etenders",
+      "mirrors": [
+        {
+          "publisher": "uttarakhand-etenders",
+          "kind": "nic",
+          "checkpoint": "base-hospital-kotdwar"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_priority_source_audit.json",
+          "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+          "classification": "shared_publication",
+          "shared_with": "uttarakhand-etenders",
+          "detail": "The Uttarakhand state portal's public CMS Govt. Base Hospital Kotdwar listing returned four notices, including radiology film supplies 2026_GBHK0_102698_1. The corresponding historical 2025 film procurement has an official cancellation. The automated route covers the named buyer's displayed notices. Other hospitals require separate checks.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "aiims-jammu",
+      "name": "AIIMS Jammu institutional connector",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://www.aiimsjammu.edu.in/tenders-new/",
+      "registry_name": "AIIMS Jammu",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "archive_only",
+      "initial_status": "user_disabled",
+      "initial_detail": "Direct institutional automation disabled. Historical observations and evidence remain available. Use permitted GeM and CPPP publications.",
+      "requires_original_for_validation": true,
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "samba",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "jammu",
+          "kind": "gem"
+        },
+        {
+          "publisher": "cppp",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ]
+    },
+    {
+      "key": "jkmscl",
+      "name": "JKMSCL",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://www.jkmsclbusiness.com/tender.php",
+      "registry_name": "Jammu and Kashmir Medical Supplies Corporation Limited",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "mirrors": [
+        {
+          "publisher": "jk-etenders",
+          "kind": "nic",
+          "checkpoint": "health-and-medical-education"
+        }
+      ]
+    },
+    {
+      "key": "skims",
+      "name": "SKIMS Soura",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://skims.ac.in/index.php/tenders.html",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://skims.ac.in/index.php?Itemid=59&id=51%3Achief-of-materials&option=com_content&view=category",
+          "classification": "not_implemented",
+          "detail": "Directly retrieved SKIMS Soura Materials Management Imports with 20 titled notices and 43 indicated pages. Includes a dated cancellation of a mid-end ventilator bid. Current equipment notices and cancellation PDFs require tender-specific matching. Other departments and archives lie outside this check.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://skims.ac.in/index.php?Itemid=59&id=51%3Achief-of-materials&option=com_content&view=category",
+          "classification": "automated_partial",
+          "checked_date": "2026-11-29",
+          "detail": "Quick covers the first page of the SKIMS Soura Imports, Purchase I and Purchase II registers. Deep adds the second page of each. The three first pages returned 20 listings each, including the cancellation of GEM/2026/B/7610104 for mid-end ventilators. Up to three relevant details per listing page supply related-document links. Other departments and later pages remain outside the bounded plan."
+        }
+      ]
+    },
+    {
+      "key": "gmc-jammu",
+      "name": "GMC Jammu",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://jktenders.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The application client could not connect to the institutional robots endpoint. JK eTenders lists the GMC Jammu and Associated Hospitals Purchase Committee. The published November register includes 2026_HME_329117_1 for medical gases and 2026_HME_329852_1 for inpatient diet. Use the committee branch for documents and amendments, within the state portal's public scope.",
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "jk-etenders",
+          "kind": "nic",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "health-and-medical-education",
+          "description": "Only the GMC and Associated Hospitals Jammu purchase committee branch is included. See 2026_HME_329117_1."
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "gmc-jammu-and-associated-hospitals",
+          "kind": "gem",
+          "related_buyer": true
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "temporarily_unavailable",
+          "detail": "GMC Jammu’s purchase committee published e-Tender 05 of 2025 and directs bidders to JK eTenders. An identified request to the institutional robots endpoint failed to connect. Use GMC Jammu and Associated Hospitals in JK eTenders and review the official tender reference, BOQ and amendments.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "jk-etenders",
+          "checked_date": "2026-11-29",
+          "detail": "The application client could not connect to the institutional robots endpoint. JK eTenders lists the GMC Jammu and Associated Hospitals Purchase Committee. The published November register includes 2026_HME_329117_1 for medical gases and 2026_HME_329852_1 for inpatient diet. Use the committee branch for documents and amendments, within the state portal's public scope."
+        }
+      ]
+    },
+    {
+      "key": "gmc-srinagar",
+      "name": "GMC Srinagar",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://www.gmcs.ac.in/TendersPage.aspx?catid=m9y/Wpxt/lA%3D",
+      "registry_name": "Government Medical College Srinagar",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true,
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "jk-etenders",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.gmcs.ac.in/TendersPage.aspx?catid=m9y%2FWpxt%2FlA%3D",
+          "classification": "temporarily_unavailable",
+          "detail": "The institutional tender page lists dated notices and linked documents. The identified client received HTTP 503 checking robots. JKMSCL separately published ophthalmology procurement for GMC Srinagar (NIT/JKMSCL/M&E/2026/707). Search both publication routes and check the original and amendments. A configured equipment purchase was not verified in the reviewed examples.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "jk-etenders",
+          "checked_date": "2026-11-29",
+          "detail": "The college register responded and showed four generic notices with July 2024 deadlines. Associated Hospitals order 821 AH of 2025 names e-tender and GeM publishing. JK eTenders publishes college committee notices and JKMSCL lists ophthalmology procurement NIT/JKMSCL/M&E/2026/707. Use those named routes for later records and verify exact hospital and scope."
+        }
+      ]
+    },
+    {
+      "key": "gmc-kathua",
+      "name": "GMC Kathua",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://gmckathua.in/tenders.php",
+      "registry_name": "Government Medical College Kathua",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true,
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://gmckathua.in/tenders.php",
+          "classification": "manual_only",
+          "detail": "The dedicated college tender page returned three concession auction notices. The college homepage also publishes changes and cancellations. JKMSCL's archive labels a collection of GeM bids for GMC Kathua, including historical bronchoscope bid GEM/2021/B/1716352. The original lists JKMSCL as buyer and refers to the BOQ for the consignee. Search GeM by college and corporation, then inspect the originals and amendments. Current target equipment and exclusive coverage remain unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "gmc-rajouri",
+      "name": "GMC Rajouri",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://jktenders.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "The institutional robots check timed out. JK eTenders lists Chief Accounts Officer GMC Rajouri as the tender inviting authority for 2026_HME_306458_1, a historical dialysis water-treatment plant at Kheora. The separate CSSD project 2026_PWDJK_327716_1 was issued by the works department. Inspect issuer, corrigenda and device scope in the state portal.",
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "jk-etenders",
+          "kind": "nic",
+          "provenance": "docs/criticalcare-source-completion-inventory.md",
+          "checkpoint": "health-and-medical-education",
+          "description": "The Rajouri district hospital chain must also name GMC Rajouri or GMC at Kheora in the title. Verify the issuer separately. See 2026_HME_306458_1."
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.gmcrajouri.in/tenders.aspx",
+          "classification": "temporarily_unavailable",
+          "detail": "The college Tenders register lists hospital and college security services. Direct verification of robots timed out. Check the tender register and JK eTenders by issuing hospital. The sample did not verify any current configured equipment purchase.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "jk-etenders",
+          "checked_date": "2026-11-29",
+          "detail": "The institutional robots check timed out. JK eTenders lists Chief Accounts Officer GMC Rajouri as the tender inviting authority for 2026_HME_306458_1, a historical dialysis water-treatment plant at Kheora. The separate CSSD project 2026_PWDJK_327716_1 was issued by the works department. Inspect issuer, corrigenda and device scope in the state portal."
+        }
+      ]
+    },
+    {
+      "key": "gmc-anantnag",
+      "name": "GMC Anantnag",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://gmcanantnag.ac.in/Home/AllNotifications",
+      "registry_name": "Government Medical College Anantnag",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true,
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "jk-etenders",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.gmcanantnag.net/",
+          "classification": "not_implemented",
+          "detail": "The directly retrieved college homepage has a Tenders tab. Its purchase section publishes dated PDFs including an orthopaedic e-NIT inviting bids through JK eTenders. Exact target equipment, pagination and reliable tender-to-attachment matching on the mixed notification page remain unverified.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "jk-etenders",
+          "checked_date": "2026-11-29",
+          "detail": "The college's official orthopaedic implants notice directs submissions to JK eTenders. The state portal names Govt Medical College Anantnag under Health and Medical Education, including e-NIT 08 GMCA of 2026 for sutures. The college archive also mirrors historical GeM service bids. Whole-archive coverage and current configured equipment remain unverified."
+        }
+      ]
+    },
+    {
+      "key": "gmc-baramulla",
+      "name": "GMC Baramulla",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://www.gmcbaramulla.ac.in/notifications",
+      "registry_name": "Government Medical College Baramulla",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "clear_stale_manual_only": true,
+      "requires_original_for_validation": true,
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://www.gmcbaramulla.ac.in/notifications",
+          "classification": "manual_only",
+          "detail": "The current notifications page exposes a Tenders filter alongside recruitment and academic notices. The legacy college site hosts official PDFs including a blood gas analyser purchase, and notices direct readers to JK eTenders. Use both the filter and the state register. Relevant current device rows unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "gmc-doda",
+      "name": "GMC Doda",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://jktenders.gov.in/nicgep/app",
+      "registry_name": "Government Medical College, Doda",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "JK eTenders publishes the college's exact branch under Health and Medical Education. A dedicated institutional tender register is unverified.",
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "jk-medical-supplies",
+          "kind": "gem",
+          "related_buyer": true
+        },
+        {
+          "publisher": "jk-etenders",
+          "kind": "nic",
+          "checkpoint": "health-and-medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "manual_only",
+          "detail": "The current official college website lists notifications. The reviewed homepage does not identify a dedicated tender register. JK eTenders names the teaching hospital on a medical gas pipeline purchase and other works. Search the hospital and principal separately. These projects do not establish an equipment opportunity.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    },
+    {
+      "key": "nhm-jk",
+      "name": "NHM Jammu and Kashmir",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://jknhm.com/tender.php",
+      "registry_name": "National Health Mission Jammu and Kashmir",
+      "provenance": {
+        "url": "scripts/source_catalog.py (legacy official source seed)",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "configured",
+      "initial_status": "unscanned",
+      "initial_detail": "Official portal registered. Ingestion has not been verified.",
+      "requires_original_for_validation": true,
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "jk-etenders",
+          "kind": "manual",
+          "provenance": "docs/criticalcare-source-completion-inventory.md"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://jknhm.com/tender.php",
+          "classification": "not_implemented",
+          "detail": "The identified client retrieved NHM’s tender list with directly linked PDFs, cancellations and date extensions. Examples include an auditor and hired vehicles. Procurement disclosures also separate Jammu Division. Device-level discovery and comprehensive archive coverage remain unverified.",
+          "checked_date": "2026-11-28"
+        },
+        {
+          "origin": "phase7_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "shared_publication",
+          "shared_with": "jk-etenders",
+          "checked_date": "2026-11-29",
+          "detail": "The departmental register contains audit, vehicle and historical notices. JK eTenders lists the State Health Society NHM J and K through its district branches, including 2026_HME_306458_1 for a dialysis water-treatment plant. JKMSCL lists the separate NHM call-centre service NIT/JKMSCL/TELERAD/2026/704. These examples establish publication routes within limited scope."
+        }
+      ]
+    },
+    {
+      "key": "jk-district-hospitals",
+      "name": "Jammu and Kashmir government district hospitals",
+      "group": "Jammu and Kashmir",
+      "region": "jammu-and-kashmir",
+      "url": "https://jktenders.gov.in/nicgep/app",
+      "provenance": {
+        "url": "docs/criticalcare-source-completion-inventory.md",
+        "shared_route": "docs/criticalcare-source-completion-inventory.md"
+      },
+      "direct_policy": "manual",
+      "initial_status": "manual_only",
+      "initial_detail": "JK eTenders publishes the branch Health and Medical Education → Director Health Services Kashmir → District Hospital Kulgam. One notice covers dialysis, ophthalmology and dental items. Another lists parking for Sub District Hospital Magam. Use hospital and district names individually. Full district or target-device coverage is unverified.",
+      "shared_with": "jk-etenders",
+      "mirrors": [
+        {
+          "publisher": "gem",
+          "checkpoint": "jammu",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "samba",
+          "kind": "gem"
+        },
+        {
+          "publisher": "gem",
+          "checkpoint": "srinagar-jk",
+          "kind": "gem"
+        },
+        {
+          "publisher": "jk-etenders",
+          "kind": "nic",
+          "checkpoint": "health-and-medical-education"
+        }
+      ],
+      "audits": [
+        {
+          "origin": "phase6_national_source_audit.json",
+          "url": "https://jktenders.gov.in/nicgep/app",
+          "classification": "manual_only",
+          "detail": "JK eTenders publishes the branch Health and Medical Education → Director Health Services Kashmir → District Hospital Kulgam. One notice covers dialysis, ophthalmology and dental items. Another lists parking for Sub District Hospital Magam. Use hospital and district names individually. Full district or target-device coverage is unverified.",
+          "checked_date": "2026-11-28"
+        }
+      ]
+    }
+  ]
+}

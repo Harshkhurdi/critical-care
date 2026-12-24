@@ -2,38 +2,48 @@
 
 import re
 
-from .listings import matches_for
+from .listings import NON_ACQUISITION as NON_ACQUISITION, is_non_acquisition, matches_for, normalized_title
 
 
-SUPPLEMENTAL = re.compile(r"\b(?:corrigendum|addendum|cancellation|withdrawal|extension)\b", re.I)
-NON_ACQUISITION = re.compile(r"\b(?:maintenance|repairs?|disposal|condemned|calibration|rental|hiring|refurbishment)\b", re.I)
+SUPPLEMENTAL = re.compile(
+    r"\b(?:corrigend(?:um|a)|addend(?:um|a)|amendments?|cancellation|withdrawal|extension)\b", re.I,
+)
+CLINICAL_AREA = (
+    r"(?:medical(?: colleges?)?|hospitals?|[np]?icus?|ccus?|intensive care(?: units?)?|critical care|"
+    r"emergency(?: departments?)?|radiology|OTs?|operati(?:on|ng) theat(?:re|er)s?|trauma cent(?:re|er)s?|"
+    r"cath ?labs?|ana?esthesia|bio ?medical|electro ?medical|life ?saving)"
+)
+EQUIPMENT = r"(?:equipments?|devices?|machinery|instruments?|systems?|machines?|apparatus|units?)"
 CLINICAL_EQUIPMENT = re.compile(
-    r"\b(?:medical|hospital|icu|intensive care|critical care|emergency(?: department)?|radiology) "
-    r"(?:equipment|devices|machinery)\b"
-    r"|\b(?:equipment|machinery) for (?:a |the )?(?:new |government )?"
-    r"(?:medical colleges?|hospitals?|icus?|intensive care|emergency departments?)\b",
+    rf"\b{CLINICAL_AREA} (?:medical |surgical )?{EQUIPMENT}\b"
+    rf"|\b{EQUIPMENT} (?:for|of|in) (?:a |the )?(?:new |government )?(?:department of )?{CLINICAL_AREA}\b",
     re.I,
 )
 ACQUISITION = re.compile(
-    r"\b(?:procurement|purchas(?:e|ing)|supply|installation|tender|quotations?|packages?|rate contract)\b",
+    r"\b(?:procurement|purchas(?:e|ing)|supply|installation|SITC|tenders?|quotations?|packages?|rate contract|BOQ)\b",
     re.I,
 )
-CENTRAL_MONITOR = re.compile(r"central (?:patient )?monitoring (?:systems?|stations?)\.?", re.I)
+NON_CLINICAL = re.compile(
+    r"\b(?:IT|CCTV|surveillance|security|cyber ?security|operational technology|industrial|networking|"
+    r"software|management systems?|fire alarms?|power supply|air conditioning|electrical|"
+    r"waste|laundry|furniture|civil works|construction|renovation|staffing|recruitment|outsourcing)\b",
+    re.I,
+)
 
 
 def is_medical_package(title: str) -> bool:
+    title = normalized_title(title).strip(" .")
     match = CLINICAL_EQUIPMENT.search(title)
-    return bool(match and not SUPPLEMENTAL.search(title) and not NON_ACQUISITION.search(title) and (
-        ACQUISITION.search(title) or match.group().casefold() == title.casefold()
-    ))
+    return bool(
+        match and (ACQUISITION.search(title) or match.group() == title)
+        and not SUPPLEMENTAL.search(title) and not is_non_acquisition(title) and not NON_CLINICAL.search(title)
+    )
 
 
 def equipment_signals(title: str, has_notice: bool) -> dict:
     if not has_notice or SUPPLEMENTAL.search(title):
         return {"categories": []}
     categories = matches_for(title)
-    if "PATIENT_MONITORS" not in categories and CENTRAL_MONITOR.fullmatch(title):
-        categories.append("PATIENT_MONITORS")
     if categories or not is_medical_package(title):
         return {"categories": categories}
     return {"categories": [], "potential_medical": True}

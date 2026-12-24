@@ -9,7 +9,7 @@ from .institutional_candidates import equipment_signals
 from .listings import ListingAdapter, stable_hash
 from .nic_closing_form import close_within_week_fields, has_closing_scope, has_week_scope
 from .nic_endpoints import PORTALS
-from .nic_organisations import ORGANISATIONS, fetch_organisation, organisation_pages
+from .nic_organisations import ORGANISATIONS, fetch_organisation, organisation_pages, parse_organisation_notices
 from .nic_public_home import PUBLIC_HOME, fetch_public_home
 from .nic_tender_fields import IST, TENDER_LABEL, listed_datetime
 from .public_http import HTML_LIMIT, check_robots, has_captcha, public_session, public_form_post, public_get
@@ -149,14 +149,30 @@ class NICTenderAdapter(ListingAdapter):
         return ((self.source not in PUBLIC_HOME and page in self.pages)
                 or page == closing_page(self.source, today, 1))
 
+    def assisted_organisation(self, page: PageSpec) -> str | None:
+        if page in organisation_pages(self.source, PORTALS[self.source]):
+            return dict(ORGANISATIONS[self.source])[page.key.removeprefix("organisation:")]
+        return None
+
+    def supports_assisted_listing(self, page: PageSpec) -> bool:
+        return bool(self.assisted_organisation(page) or self.supports_listing_check(page))
+
     def parse_assisted_listing(self, page: PageSpec, body: bytes) -> FetchedPage:
-        if not self.supports_listing_check(page) or not 0 < len(body) <= HTML_LIMIT:
+        if not self.supports_assisted_listing(page) or not 0 < len(body) <= HTML_LIMIT:
             raise FetchError("UNSUPPORTED_PAGE", "The selected listing is outside its reviewed scope or date.")
+        reported_results = None
         try:
             html = body.decode("utf-8")
             if has_captcha(html):
                 raise FetchError("CAPTCHA_REQUIRED", "The public listing still requires human verification.")
-            if page.key == "latest-home":
+            organisation = self.assisted_organisation(page)
+            if organisation:
+                count = re.match(r'<table id="table" data-published-count="([1-9][0-9]?)">', html)
+                if not count or int(count[1]) > 50:
+                    raise ValueError("The selected organisation count is outside the assisted scope.")
+                reported_results = int(count[1])
+                notices = parse_organisation_notices(html, page, self.source, organisation, reported_results)
+            elif page.key == "latest-home":
                 notices = parse_nic_home(html, page)
             else:
                 notices, _ = parse_closing(html, self.source, page.key.split(":")[1], 1)
@@ -164,6 +180,7 @@ class NICTenderAdapter(ListingAdapter):
             raise FetchError("PARSE_ERROR", "The assisted page did not contain the selected official listing.") from None
         return FetchedPage(
             notices, len(body), sha256(body).hexdigest(), page,
+            reported_results=reported_results,
             scope_limit="One manually confirmed public listing. Fingerprint and size cover only the displayed table sample.",
         )
 

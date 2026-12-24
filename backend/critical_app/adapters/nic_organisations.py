@@ -15,6 +15,7 @@ from .tables import Cell, table_rows
 from .types import FetchedPage, FetchError, PageSpec
 
 ENTRY_QUERY = "page=FrontEndTendersByOrganisation&service=page"
+SESSION_OPTIONAL_HOSTS = {"eprocure.gov.in", "jktenders.gov.in", "hptenders.gov.in", "etenders.hry.nic.in"}
 INDEX_HEADERS = ("S.No", "Organisation Name", "Tender Count")
 NOTICE_HEADERS = (
     "S.No", "e-Published Date", "Closing Date", "Opening Date", "Title and Ref.No./Tender ID", "Organisation Chain",
@@ -22,15 +23,24 @@ NOTICE_HEADERS = (
 SEARCH_CAPTCHA_LABEL = "Provide Captcha and click on Search button to list By Organisation."
 CHANDIGARH_ADMINISTRATION = "Chandigarh Administration"
 JK_HEALTH = "Health and Medical Education"
+RAJOURI_HOSPITAL = ("State health Society NHM J and K", "District Health Society Rajouri", "Govt. District Hospital Rajouri")
+# The district hospital also publishes unrelated notices. Tender 2026_HME_306458_1
+# names the affiliated hospital in its truncated title as "GMC AH Kheora Raj".
+RAJOURI_COLLEGE = re.compile(r"\b(?:GMC|Gov(?:t\.?|ernment) Medical College)(?: AH)?[ ,.-]+(?:Rajouri|Kheora)\b", re.I)
 DOON_COLLEGE = "Principal - Government Doon Medical College Dehradun"
 GARHWAL_COLLEGE = "Principal Vir Chandra Singh Garhwali Institute of Medical Science and Research"
 HALDWANI_COLLEGE = "Principal - Government Medical College Haldwani"
 TATA_MEMORIAL = "Tata Memorial Centre"
+AIIMS_NEW_DELHI = "All India Institute of Medical Science-New Delhi"
 HP_MEDICAL_EDUCATION = "Directorate of Medical Education and Research"
 NAHAN_COLLEGE = "Dr. Y S Parmar Government Medical College Nahan"
+HP_MEDICAL_BRANCHES = {
+    ("Atal Institute of Medical Super Specialities Shimla",): "aimss",
+    ("IGMC Shimla", "MS KNSH M and C Shimla"): "kamla-nehru",
+}
 ORGANISATIONS = {
     **REGIONAL_ORGANISATIONS,
-    "cppp": (("tata-memorial-centre", TATA_MEMORIAL),),
+    "cppp": (("tata-memorial-centre", TATA_MEMORIAL), ("aiims-new-delhi", AIIMS_NEW_DELHI)),
     "chandigarh-etenders": (("administration-health", CHANDIGARH_ADMINISTRATION),),
     "jk-etenders": (("health-and-medical-education", JK_HEALTH),),
     "hp-etenders": (
@@ -56,12 +66,15 @@ REVIEWED_HEALTH_BRANCHES = {
     JK_HEALTH: {
         ("Govt. Medical College Doda",): ("gmc-doda",),
         ("JK MEDICAL SUPPLIES CORP LTD",): ("jkmscl",),
+        ("Purchase Committe Medical College GMC and AH Jmu",): ("gmc-jammu",),
+        RAJOURI_HOSPITAL: ("gmc-rajouri",),
     },
     TATA_MEMORIAL: {
         ("Homi Bhabha Cancer Hospital and R C Mohali Punjab",): ("hbch-punjab", "tmc"),
     },
 }
 INDIVIDUAL_BUYERS = {
+    AIIMS_NEW_DELHI: ("aiims-central",),
     DOON_COLLEGE: ("gmc-doon",), GARHWAL_COLLEGE: ("gmc-srinagar-garhwal",),
     HALDWANI_COLLEGE: ("gmc-haldwani",),
 }
@@ -99,8 +112,8 @@ def organisation_link(html: str, page_url: str, organisation: str) -> tuple[str,
     fields = parse_qsl(target.query, max_num_fields=5, keep_blank_values=True)
     query = dict(fields)
     names = {"component", "page", "service", "session", "sp"}
-    if entry.netloc == "eprocure.gov.in" and "session" not in query:
-        # The central portal also publishes this count link without a session parameter.
+    if entry.netloc in SESSION_OPTIONAL_HOSTS and "session" not in query:
+        # These publishers also display same-origin count links without a session parameter.
         names.remove("session")
     if (
         (target.scheme, target.netloc, target.path, target.fragment) != (entry.scheme, entry.netloc, entry.path, "")
@@ -151,13 +164,16 @@ def parse_organisation_notices(html: str, page: PageSpec, source: str, organisat
         children = tuple(part.strip() for part in organisation_chain.split("||")[1:])
         if organisation in REVIEWED_HEALTH_BRANCHES:
             branches = REVIEWED_HEALTH_BRANCHES[organisation]
-            if children not in branches:
+            if children not in branches or (children == RAJOURI_HOSPITAL and not RAJOURI_COLLEGE.search(title)):
                 continue
             scoped["listed_buyer_scopes"] = list(branches[children])
         elif organisation in INDIVIDUAL_BUYERS:
             scoped["listed_buyer_scopes"] = list(INDIVIDUAL_BUYERS[organisation])
-        elif organisation == HP_MEDICAL_EDUCATION and children[:1] == (NAHAN_COLLEGE,):
-            scoped["listed_buyer_scopes"] = ["gmc-nahan"]
+        elif organisation == HP_MEDICAL_EDUCATION:
+            if children[:1] == (NAHAN_COLLEGE,):
+                scoped["listed_buyer_scopes"] = ["gmc-nahan"]
+            elif children in HP_MEDICAL_BRANCHES:
+                scoped["listed_buyer_scopes"] = [HP_MEDICAL_BRANCHES[children]]
         notices.append(scoped)
     return notices
 

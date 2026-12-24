@@ -8,7 +8,7 @@ from sqlalchemy import text
 from critical_app.adapters import ADAPTERS, PageSpec, gem, hites
 from critical_app.database import database_engine
 from critical_app.overview import read_tender_register
-from critical_app.scans import HITES_REGION_TERMS, listing_position
+from critical_app.scans import automated_scan_sql, HITES_REGION_TERMS, listing_position
 from critical_app.source_requirements import read_source_requirements
 
 router = APIRouter()
@@ -40,8 +40,9 @@ def read_matrix(conn):
     """)).mappings()}
     regional_queries = {query.key: query for query in gem.REGIONAL_QUERIES}
     active_region_keys = {region for query in regional_queries.values() for region in query.applicable_regions}
-    selected = conn.execute(text("""
+    selected = conn.execute(text(f"""
         SELECT id,mode,status,started_at,finished_at,reconciles_scan_id FROM scans
+        WHERE {automated_scan_sql('scans.id', full_coverage=True)}
         ORDER BY (mode='comprehensive') DESC,started_at DESC,id DESC LIMIT 1
     """)).mappings().first()
     pages = conn.execute(text("""

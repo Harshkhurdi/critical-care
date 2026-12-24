@@ -1,10 +1,13 @@
+from datetime import datetime, timezone
 from html import escape
+from urllib.parse import urljoin
 
 import pytest
 
 from critical_app.adapters import ADAPTERS, FetchError, PageSpec
 from critical_app.adapters import nic_organisations as organisations
 from critical_app.adapters.listings import stable_hash
+from critical_app.source_capabilities import SOURCE_REGISTRY, alternative_routes, direct_available
 
 
 SOURCE = "hp-etenders"
@@ -129,3 +132,104 @@ def test_organisation_result_requires_full_count_and_expected_issuer():
         organisations.parse_organisation_notices(notice(org="Different hospital"), page, SOURCE, ORG, 1)
     row, = organisations.parse_organisation_notices(notice("Supply of medical equipment"), page, SOURCE, ORG, 1)
     assert row["potential_medical"] is True and row["categories"] == []
+
+
+@pytest.mark.parametrize("key,source,chain,tender,title", [
+    ("gmc-jammu", "jk-etenders", "Health and Medical Education||Purchase Committe Medical College GMC and AH Jmu",
+     "2026_HME_329117_1", "Medical gases"),
+    ("gmc-rajouri", "jk-etenders", "Health and Medical Education||State health Society NHM J and K"
+     "||District Health Society Rajouri||Govt. District Hospital Rajouri",
+     "2026_HME_306458_1", "Plant for Dialysis unit of GMC AH Kheora Raj"),
+    ("aimss", SOURCE, f"{ORG}||Atal Institute of Medical Super Specialities Shimla",
+     "2025_AIMS_100627_1", "Ultrasound equipment"),
+    ("kamla-nehru", SOURCE, f"{ORG}||IGMC Shimla||MS KNSH M and C Shimla",
+     "2026_IGMC1_146986_1", "Neonatal transport incubator"),
+    ("aiims-central", "cppp", "All India Institute of Medical Science-New Delhi||Store DO - AIIMS New Delhi",
+     "2026_AIMSD_927021_1", "Equipment"),
+    ("haryana-health", "haryana-etenders", "Haryana Government||Health||Civil Surgeon Hisar",
+     "2026_HRY_541458_1", "Consumables and minor equipment"),
+])
+def test_registry_mirror_resolves_only_reviewed_buyer_listings(monkeypatch, key, source, chain, tender, title):
+    route, = (r for r in SOURCE_REGISTRY[key]["mirrors"] if r["kind"] == "nic")
+    assert route["publisher"] == source
+    adapter = ADAPTERS[source]
+    page, = (p for p in adapter.plan_deep() if p.key == "organisation:" + route["checkpoint"])
+    assert page in adapter.plan_comprehensive() and page not in adapter.plan()
+    parent = chain.split("||")[0]
+    assert adapter.assisted_organisation(page) == parent
+    href = HREF.replace("&session=T", "").replace("/nicgep/", "/eprocure/" if source == "cppp" else "/nicgep/")
+    target = urljoin(page.url, href)
+    checked = []
+    pages = {
+        page.url: index(href, organisation=parent).encode(),
+        target: notice(title, chain).replace("2026_GMCC_148679_1", tender).encode(),
+    }
+    monkeypatch.setattr(organisations, "check_robots", lambda url, _: checked.append(url))
+    monkeypatch.setattr(organisations, "public_get", lambda url, **_: pages[url])
+    row, = adapter.fetch(page).data
+    assert checked == [page.url, target]
+    assert row["key"] == stable_hash(source, tender)
+    assert row["listed_organisation"] == chain
+    assert row["listed_buyer_scopes"] == (
+        ["haryana-district-hospitals", key] if key == "haryana-health" else [key]
+    )
+    assert "delivery_address" not in row
+
+    now = datetime.now(timezone.utc)
+    check = dict(url=page.url, started_at=now, completed_at=now, status="completed", observation_count=9, block_code=None)
+
+    def status(tagged):
+        result, = (r for r in alternative_routes(key, {}, {(source, page.key): [check]}, tagged, {}, now)
+                   if r["publisher"] == source)
+        assert result["query"] == parent and result["limit"] == route["description"]
+        assert result.get("hold_reasons", []) == ([check["block_code"]] if check["block_code"] else [])
+        return result["status"], result["matches"]
+
+    assert status({}) == ("parent_checked", 0)
+    matches = {(key, source): {"observations": 1}}
+    assert status(matches) == ("observed", 1)
+    check["block_code"] = "CAPTCHA_REQUIRED"
+    assert status(matches) == ("blocked", 1)
+
+
+@pytest.mark.parametrize("source,chain,excluded", [
+    ("jk-etenders", "Health and Medical Education||State health Society NHM J and K"
+     "||District Health Society Rajouri||Govt. District Hospital Rajouri", "gmc-rajouri"),
+    ("jk-etenders", "Health and Medical Education||Other committee", "gmc-jammu"),
+    (SOURCE, f"{ORG}||IGMC Shimla||Other Store", "kamla-nehru"),
+    (SOURCE, f"{ORG}||Atal Institute of Medical Super Specialities Shimla Annex", "aimss"),
+    ("haryana-etenders", "Haryana Government||Health||Civil Surgeon Unreviewed", "haryana-health"),
+])
+def test_unrelated_branches_and_district_records_cannot_identify_institution(source, chain, excluded):
+    page = ADAPTERS[source].plan_deep()[0]
+    rows = organisations.parse_organisation_notices(
+        notice("Procurement for district hospital Rajouri", chain), page, source, chain.split("||")[0], 1,
+    )
+    assert all(excluded not in row.get("listed_buyer_scopes", ()) for row in rows)
+
+
+def test_mirrors_keep_direct_policy_and_separate_broader_gem_buyer_queries():
+    now = datetime.now(timezone.utc)
+    for key, checkpoint, method in [
+        ("gmc-jammu", "gmc-jammu-and-associated-hospitals", "buyer-state"),
+        ("aiims-central", "aiims", "ministry"),
+    ]:
+        query, = (r for r in SOURCE_REGISTRY[key]["mirrors"] if r["publisher"] == "gem")
+        assert query["checkpoint"] == checkpoint
+        assert any(p.key.startswith(f"deep:regional-{checkpoint}:") for p in ADAPTERS["gem"].plan_comprehensive())
+        route, = (r for r in alternative_routes(key, {}, {}, {}, {}, now) if r["publisher"] == "gem")
+        assert (route["method"], route["scope"], route["status"]) == (method, "related_buyer", "configured_unvalidated")
+        assert route["matches"] is None
+    assert SOURCE_REGISTRY["haryana-health"]["direct_policy"] == "opt_in"
+    for enabled in (False, True):
+        source = {"status": "permission_required", "direct_opt_in": enabled}
+        assert not direct_available("haryana-health", source, {"haryana-health"})
+    assert not alternative_routes("uttarakhand-medical-education", {}, {}, {}, {}, now)
+    assert SOURCE_REGISTRY["uttarakhand-medical-education"]["direct_policy"] == "manual"
+
+
+@pytest.mark.parametrize("bad", ["&session=F", "&session=", "&sp=SDuplicate", "&other=1"])
+def test_sessionless_organisation_links_still_reject_unexpected_query_parameters(bad):
+    page = ADAPTERS[SOURCE].plan_deep()[0]
+    with pytest.raises(ValueError):
+        organisations.organisation_link(index(HREF.replace("&session=T", bad)), page.url, ORG)

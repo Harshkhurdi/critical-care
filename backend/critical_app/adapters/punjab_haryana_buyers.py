@@ -39,6 +39,8 @@ HARYANA_GOVERNMENT_BUYERS = {
     ("Kalpana Chawla Govt Medical College Karnal",): "kcgmc-karnal",
     ("Health", "Civil Surgeon Hisar"): "haryana-district-hospitals",
     ("Health", "Civil Surgeon Faridabad"): "haryana-district-hospitals",
+    ("Health", "Civil Surgeon Gurgaon"): "haryana-district-hospitals",
+    ("Health", "Civil Surgeon Panipat"): "haryana-district-hospitals",
 }
 HARYANA_BOARD_BUYERS = {
     ("Haryana Medical Services Corpn Ltd",): "hmscl",
@@ -82,6 +84,10 @@ def scoped_health_buyer_notice(source: str, organisation: str, notice: dict, tit
             scopes.append("punjab-district-hospitals")
     elif buyer == "bfuhs" and GGSMCH_NAME.search(title):
         scopes.append("ggsmch")
+    elif buyer == "haryana-district-hospitals" and chain[1] == "Health":
+        # Only reviewed Civil Surgeon chains under Health, never a board purchase
+        # on behalf of a district hospital.
+        scopes.append("haryana-health")
     elif buyer == "hmscl" and AMBALA_CANTT_HOSPITAL.search(title):
         scopes.append("haryana-district-hospitals")
 

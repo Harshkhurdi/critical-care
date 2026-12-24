@@ -85,7 +85,10 @@ def build_notice(source, title, documents, unknown, page, **metadata):
         url for url, (label, kind) in documents.items()
         if kind == "pdf" and not (SUPPLEMENTAL.search(label) or SUPPLEMENT.search(label))
     ), None)
-    classification_title = ACCESSORY_ONLY.sub("", title)
+    # Retain an explicit compatibility qualifier: fluoroscopy is now a discovery
+    # alias, so removing "C-Arm compatibility" would misread a compatible item
+    # as a purchased C-arm. Other reviewed accessory-only phrases remain excluded.
+    classification_title = title if re.search(r"\bcompatibility\b", title, re.I) else ACCESSORY_ONLY.sub("", title)
     identity = [source, primary or next(iter(documents), title)]
     if source == PATIALA:
         # The college reuses filenames across unrelated table entries.

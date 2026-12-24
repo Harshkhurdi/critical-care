@@ -17,6 +17,7 @@ SLBS = "https://www.slbsgmchmandi.com/tender"
 MAMC = "https://mamc.edu.in/tenders/"
 GMSH_BUYER = re.compile(r"\bgmsh\s*[-–]?\s*16\b|\bgeneral multi[ -]specialt(?:y|ity) hospital\b", re.I)
 MAMC_AMENDMENT = re.compile(r"cor+igendum|amendment|dateextension", re.I)
+SLBS_PDF = r"/public/pages/(?:[^/\\?#%]{1,100}/){0,5}[^/\\?#%]{1,240}\.pdf"
 
 
 def local_link(listing, href, pattern):
@@ -26,10 +27,19 @@ def local_link(listing, href, pattern):
     except ValueError:
         return None
     if (url.scheme != "https" or url.netloc != urlsplit(listing).netloc or url.query or url.fragment
-            or not path.isprintable() or any(part in {".", ".."} for part in path.split("/"))
+            or not path.isprintable() or re.search(r"%2f", url.path, re.I) or "//" in path
+            or any(part in {".", ".."} for part in path.split("/"))
             or not re.fullmatch(pattern, path, re.I)):
         return None
     return f"https://{url.netloc}{quote(path, safe='/')}"
+
+
+def regional_document(value):
+    """Nerchowk links approved PDFs from this public register's upload directory."""
+    if not value.startswith("https://www.slbsgmchmandi.com/"):
+        return None
+    url = local_link(SLBS, value, SLBS_PDF)
+    return (url, "pdf") if url else None
 
 
 class NoticeTables(PublicTable):
@@ -112,7 +122,7 @@ def parse_slbs(html, page):
         deadline = listed_date(row[2].text, "%d-%m-%Y")
         links = list(dict.fromkeys(
             link for href in row[3].links
-            if (link := local_link(page.url, href, r"/public/pages/(?:[^/\\?#%]{1,100}/){0,5}[^/\\?#%]{1,240}\.pdf"))
+            if (link := local_link(page.url, href, SLBS_PDF))
         ))
         url = links[0] if len(links) == 1 else page.url
         notice = factual_notice(page, title, url, listed_end_date=deadline)

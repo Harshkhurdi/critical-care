@@ -15,16 +15,53 @@ from critical_app.processing_metrics import measure
 from .public_http import HTML_LIMIT, check_robots, has_captcha, public_get
 from .types import FetchedPage, FetchError, PageSpec, PersistedPage
 
+# Listing aliases only suggest which purchase lines to look for in the original.
+# In particular, respiratory support and central stations need separate scope review.
 CATEGORIES = {
-    "VENTILATORS": ("Ventilators", r"\bventilators?\b"),
-    "DEFIBRILLATORS": ("Defibrillators", r"\bdefibrillators?\b|\bAEDs?\b"),
+    "VENTILATORS": (
+        "Ventilators",
+        r"\b(?:ventilators?|HFNCs?|high ?flow nasal (?:oxygen )?cannul(?:a|ae|as)|bi ?pap|cpap)\b",
+    ),
+    "DEFIBRILLATORS": ("Defibrillators", r"\b(?:defibrill?ators?|AEDs?)\b"),
     "PATIENT_MONITORS": (
         "Multiparameter patient monitors",
-        r"\b(?:multi[ -]?(?:parameter|para)(?: patient)?|patient|bedside|ICU|vital signs) monitors?\b"
-        r"|\bpatient monitoring systems?\b|\bICU monitoring\b",
+        r"\b(?:multi ?(?:parameters?|para)(?: modular)?|modular|telemetry|patient|bedside|[np]?icu|ccu|vital signs?)"
+        r" (?:patient |bedside |vital signs? )?(?:monitors?|monitoring (?:systems?|stations?))\b"
+        r"|\bICU monitoring\b",
     ),
-    "C_ARM": ("C-arm imaging systems", r"\bc[ -]arms?\b"),
-    "INFUSION_PUMPS": ("Syringe and infusion pumps", r"\b(?:syringe|infusion) pumps?\b"),
+    "C_ARM": (
+        "C-arm imaging systems",
+        r"\b(?:c ?arms?|image intensifiers?|fluoroscopy|fluoroscopes?|fluoroscopic (?:units?|systems?|machines?))\b",
+    ),
+    "INFUSION_PUMPS": (
+        "Syringe and infusion pumps",
+        r"\b(?:(?:syringe|volumetric|infusion|PCA|patient controlled analgesia) pumps?|infusion workstations?)\b",
+    ),
+}
+CENTRAL_MONITOR = re.compile(r"\bcentral(?:i[sz]ed)? (?:patient )?monitoring (?:systems?|stations?)\b", re.I)
+NON_ACQUISITION = re.compile(
+    r"\b(?:maintenance|repair(?:s|ing)?|disposal|condemned|calibration|rental|hiring|refurbishment|"
+    r"servicing|service contracts?|services? (?:of|for)|C?AMC|CMC|replacement|spares?|consumables?)\b", re.I,
+)
+ACCESSORY = re.compile(
+    r"\b(?:accessor(?:y|ies)|batter(?:y|ies)|pads?|electrodes?|probes?|leads?|cables?|connectors?|"
+    r"stands?|mounts?|circuits?|tubing|tubes?|masks?|filters?|sensors?|kits?|covers?|parts?|"
+    r"simulators?|testers?|calibrators?|trainers?|compatible|compatibility|(?:infusion|pump|extension) sets?)\b", re.I,
+)
+INCLUDED_ACCESSORY = re.compile(r"\b(?:with|including) (?:all )?(?:standard |necessary )?$", re.I)
+UNRELATED = {
+    "VENTILATORS": r"\b(?:roof(?:top)?|turbo|air|exhaust|window|industrial|wind driven) ventilators?\b|\bventilator fans?\b",
+    "DEFIBRILLATORS": r"\b(?:implantable|currency|dirhams?|AED [0-9]+|[0-9]+ AED)\b",
+    "PATIENT_MONITORS": (
+        r"\b(?:CCTV|surveillance|security|cameras?|traffic|railway|vehicles?|fleet|industrial|weather|environmental|"
+        r"pollution|air quality|water|waste|sewage|power|energy|electrical|solar|fire|alarms?|HVAC|gas|oxygen|"
+        r"computer|server|network security|SCADA|GPS|veterinary)\b"
+    ),
+    "C_ARM": r"\b(?:night vision|optical|binoculars?|goggles?|rifles?|weapons?|industrial|drapes?|tables?)\b",
+    "INFUSION_PUMPS": (
+        r"\b(?:industrial|hydraulic|fuel|oil|chemical|dosing|irrigation|water|sewage|agricultural|concrete|"
+        r"peristaltic|vacuum|submersible|laboratory|HPLC)\b"
+    ),
 }
 GEM_ISSUER_REFERENCE = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}", re.I)
 NIC_ISSUER_REFERENCE = re.compile(r"(?<![\w-])[0-9]{4}_[A-Z][A-Z0-9]{1,12}_[0-9]{3,12}_[0-9]{1,3}(?![\w-])", re.I)
@@ -55,7 +92,30 @@ def excluded_institution(value):
 
 @measure("item_classification")
 def matches_for(title: str) -> list[str]:
-    return [key for key, (_, pattern) in CATEGORIES.items() if re.search(pattern, title, re.IGNORECASE)]
+    title = normalized_title(title)
+    if is_non_acquisition(title):
+        return []
+    categories = []
+    for key, (_, pattern) in CATEGORIES.items():
+        match = re.search(pattern, title, re.I)
+        if key == "PATIENT_MONITORS" and not match:
+            match = CENTRAL_MONITOR.search(title)
+        if match and not re.search(UNRELATED[key], title, re.I):
+            categories.append(key)
+    return categories
+
+
+def normalized_title(title: str) -> str:
+    # Registers vary between O.T., N.I.C.U. and undotted acronyms.
+    title = re.sub(r"\b(?:[A-Z]\.){1,5}[A-Z]\.?(?!\w)", lambda m: m.group().replace(".", ""), title, flags=re.I)
+    return " ".join(re.sub(r"[_‐‑‒–—−-]", " ", title).split())
+
+
+def is_non_acquisition(title: str) -> bool:
+    # A defibrillator with pads is a lead. Pads for a defibrillator are not.
+    return bool(NON_ACQUISITION.search(title)) or any(
+        not INCLUDED_ACCESSORY.search(title, max(0, part.start() - 32), part.start()) for part in ACCESSORY.finditer(title)
+    )
 
 
 def stable_hash(*identity: str) -> str:
