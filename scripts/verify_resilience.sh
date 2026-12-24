@@ -63,6 +63,8 @@ with tarfile.open(archive, 'r:gz') as backup:
 PY
 chmod 700 "$DATA"
 [[ "$(cat "$DATA/PG_VERSION")" == 18 && ! -e "$DATA/postmaster.pid" ]] || exit 1
+# Bind a subsequent production apply to this exact stopped backup before startup changes it.
+echo "Restored pg_control SHA-256: $(shasum -a 256 "$DATA/global/pg_control" | cut -d' ' -f1)"
 "$PG_BIN/pg_controldata" "$DATA" | tee "$WORK/pg-controldata.log"
 grep -Eq '^Database cluster state:[[:space:]]+shut down$' "$WORK/pg-controldata.log"
 "$PG_BIN/pg_checksums" --check -D "$DATA" | tee "$WORK/pg-checksums.log"
@@ -91,6 +93,14 @@ fingerprint > "$WORK/before.sha256"
 cd "$ROOT/backend"
 .venv/bin/alembic upgrade head 2>&1 | tee "$WORK/migrations.log"
 "$PY" "$ROOT/scripts/source_catalog.py"
+source_fingerprint() {
+  "$PG_BIN/psql" -X -qAt -v ON_ERROR_STOP=1 -d criticalcare \
+    -c "SELECT to_jsonb(s)::text FROM sources s ORDER BY key" | shasum -a 256 | cut -d' ' -f1
+}
+source_fingerprint > "$WORK/registry-first.sha256"
+"$PY" "$ROOT/scripts/source_catalog.py"
+source_fingerprint > "$WORK/registry-second.sha256"
+diff -u "$WORK/registry-first.sha256" "$WORK/registry-second.sha256"
 fingerprint > "$WORK/after.sha256"
 diff -u "$WORK/before.sha256" "$WORK/after.sha256"
 
@@ -102,9 +112,19 @@ with TestClient(app, base_url='http://127.0.0.1') as client:
     health = client.get('/health')
     assert health.is_success and health.json()['data_available'], health.text
     print('Schema and saved data available; worker intentionally not launched.')
-    for path in ('/overview', '/coverage/sources', '/coverage/matrix', '/portal-holds', '/scans/plan?mode=quick'):
+    from critical_app.source_capabilities import SOURCE_REGISTRY
+    ocr = next(check for check in health.json()['checks'] if check['name'] == 'Local OCR')
+    print('Local OCR:', ocr['status'], ocr['detail'])
+    for path in ('/overview', '/overview/summary', '/coverage/sources', '/coverage/matrix',
+                 '/coverage/canaries', '/portal-holds', '/scans/plan?mode=quick'):
         result = client.get(path)
         assert result.is_success, f'{path}: {result.status_code}'
+        if path == '/overview/summary':
+            assert result.json()['schema_ready']
+        if path == '/coverage/sources':
+            registered = {row['key'] for row in result.json()['rows'] if row['registered']}
+            assert set(SOURCE_REGISTRY) <= registered
+            print('Canonical registered authorities:', len(SOURCE_REGISTRY))
         print(path, result.status_code)
 PY
 
@@ -132,4 +152,7 @@ socket.socket.connect_ex = guard(socket.socket.connect_ex)
 socket.getaddrinfo = checked_resolve
 raise SystemExit(pytest.main(['-q', '-ra']))
 PY
+"$PG_BIN/pg_ctl" -D "$DATA" -m fast -w stop
+STARTED=0
+"$PG_BIN/pg_checksums" --check -D "$DATA" | tee "$WORK/pg-checksums-after.log"
 echo "Isolated migration, preservation, API smoke checks and backend suite completed. Live source and browser checks were not run."
