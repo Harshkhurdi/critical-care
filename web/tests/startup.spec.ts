@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test";
 
 test("loads live database metrics and opens an official notice", async ({ page, request }) => {
+  const summaryResponse = await request.get("/backend/overview/summary");
+  expect(summaryResponse.ok()).toBe(true);
+  const summary = await summaryResponse.json();
+  expect(summary.schema_ready).toBe(true);
+  expect(summary.registered_sources).toBeGreaterThan(0);
+  expect(typeof summary.worker_heartbeat_recent).toBe("boolean");
+
   const overviewResponse = await request.get("/backend/overview");
   expect(overviewResponse.ok()).toBe(true);
   const overview = await overviewResponse.json();
@@ -26,9 +33,9 @@ test("loads live database metrics and opens an official notice", async ({ page, 
   const requiredSources = page.getByRole("table", { name: "Required procurement sources" });
   const sharedSource = requiredSources.getByRole("row", { name: /Government Medical College Narnaul/ });
   await expect(sharedSource).toContainText("Shared official publication");
-  await sharedSource.getByText("Open portal and import tender", { exact: true }).click();
-  await expect(sharedSource.getByRole("link", { name: "Open official portal" })).toHaveAttribute("href", "https://gmcmewat.ac.in/Tender");
-  await expect(sharedSource.getByRole("link", { name: "Import downloaded tender" })).toHaveAttribute("href", "#review-queue");
+  await expect(sharedSource).toContainText("Direct Automated");
+  await expect(sharedSource.getByRole("list", { name: "Official publication routes" }).getByRole("link")).toHaveAttribute("href", "https://gmcmewat.ac.in/Tender");
+  await expect(sharedSource.getByText("Open portal and import tender", { exact: true })).toHaveCount(0);
   const jammuSource = requiredSources.getByRole("row", { name: /AIIMS Jammu institutional connector/ });
   await expect(jammuSource).toBeVisible();
   await expect(jammuSource).toContainText("Excluded from automation");

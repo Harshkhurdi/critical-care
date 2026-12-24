@@ -121,6 +121,7 @@ test("shows attachment outcomes and sends recovery actions to the local API", as
   await page.route(`**/backend/attachments/${file.id}`, (route) => route.fulfill({ json: {
     ...file, findings: { items: [{ description: "C-arm", quantity: 1 }] },
   } }));
+  await page.route("**/backend/verification/jobs", (route) => route.fulfill({ json: { eligible: 1, queued: 1 } }));
   await page.route("**/backend/attachments/actions", (route) => route.fulfill({ json: { added: 0, queued: 1 } }));
   await page.goto("/#scan-monitor");
   const queue = page.getByRole("table", { name: "Attachment queue" });
@@ -132,6 +133,22 @@ test("shows attachment outcomes and sends recovery actions to the local API", as
   await page.getByRole("button", { name: "Resume Remaining Attachments" }).click();
   expect((await action).postDataJSON()).toEqual({ action: "resume" });
   await expect(page.getByText("1 attachment checks queued.", { exact: true })).toBeVisible();
+  for (const [name, expected] of [
+    ["Run Local OCR on Manual PDFs", "run_local_ocr"],
+    ["Reprocess Extracted Manual Attachments", "reprocess_extracted_manual"],
+  ]) {
+    const posted = page.waitForRequest((request) => request.url().endsWith("/backend/attachments/actions"));
+    await page.getByRole("button", { name, exact: true }).click();
+    expect((await posted).postDataJSON()).toEqual({ action: expected });
+  }
+  for (const [name, expected] of [
+    ["Refresh Stale Open Tenders", "refresh_stale"],
+    ["Reprocess Saved Originals", "reprocess_originals"],
+  ]) {
+    const posted = page.waitForRequest((request) => request.url().endsWith("/backend/verification/jobs") && request.method() === "POST");
+    await page.getByRole("button", { name, exact: true }).click();
+    expect((await posted).postDataJSON()).toEqual({ action: expected, limit: 20 });
+  }
   await page.getByRole("checkbox", { name: "Show only manual reviews" }).check();
   await expect(page.getByText("No files awaiting manual review.", { exact: true })).toBeVisible();
   await expect(queue).toHaveCount(0);

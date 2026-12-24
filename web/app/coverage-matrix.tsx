@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Panel, TextLink, labelOf, safeSource } from "./dashboard-ui";
+import { Badge, Panel, TextLink, labelOf, safeSource } from "./dashboard-ui";
+import {
+  coverageState, coverageStates, discoveryAccessNotes, hasCoverageGap, hasDiscoveryGap, listingStatus,
+  mirrorRoutes, pdfRetrieval, sharedRoutes, type CoverageSource, type PublicationRoute,
+} from "./coverage-state";
+import { CanaryMonitor } from "./canary-monitor";
 
 type Cell = {
   region: string; region_key: string; equipment: string; equipment_key: string;
@@ -12,46 +17,40 @@ type Cell = {
   result?: string; last_verified_status?: string | null;
 };
 type Matrix = { scope_scan: { status: string; started_at: string } | null; rows: Cell[]; basis: string };
-type RequiredSource = {
+type RequiredSource = Omit<CoverageSource, "capabilities"> & {
   key: string; name: string; group: string; url: string | null; registered: boolean;
-  classification: keyof typeof automationLabels; shared_with: string | null;
+  classification: string; shared_with: string | null;
   manual_check_date: string | null; unresolved_tasks: number;
   scan_scope: string | null; scan_started_at: string | null;
   expected_pages: number; completed_pages: number; remaining_pages: number; can_resume: boolean;
   candidates: number; confirmed_equipment: number; verified_active: number;
-  last_error: string | null; next_action: string | null;
+  last_error: string | null; last_error_code?: string | null; next_action: string | null;
   discovery_methods: string[]; pagination_observed: boolean; document_route: boolean;
   primary_source_originals_saved: boolean; corrigendum_route: boolean; captcha_observed: boolean;
   last_successful_validation: string | null; limits: string[];
   capabilities?: {
-    coverage_mode?: keyof typeof coverageLabels;
+    coverage_mode?: string;
     direct_opt_in?: boolean;
     direct_enabled?: boolean;
+    archive_only?: boolean;
     search_configured: boolean;
     buyer_scope_configured: boolean;
     listing_state: string;
     current_restriction: string | null;
     archive_pages_completed: number;
-    routes: {
-      publisher: string; method: string; query: string; parent: string | null; url: string | null;
+    routes: (PublicationRoute & {
+      parent: string | null;
       scope?: "geographic_proxy" | "related_buyer" | "exact_buyer";
-      status: string; last_successful_check: string | null; matches: number | null; listing_pages: number; limit: string;
-    }[];
+      last_successful_check: string | null; matches: number | null; listing_pages: number; limit: string;
+    })[];
     tenders_with_evidence: Record<string, number>;
   };
   method_checks: { method: string; last_successful_validation: string; pages_in_last_successful_scan: number }[];
 };
 type SourceMatrix = { rows: RequiredSource[]; basis: string; totals: Record<string, number> };
-const automationLabels = {
-  automated_validated: "Automated and validated", automated_partial: "Automated with gaps", manual_only: "Manual-only",
-  shared_publication: "Shared official publication", permission_required: "Permission required",
-  temporarily_unavailable: "Temporarily unavailable", no_relevant_route: "No relevant route found",
-  not_implemented: "Unimplemented", user_disabled: "Excluded from automation",
-};
-const coverageLabels = { direct: "Direct listing", mirror: "Official mirror or alternate listing", manual: "Manual retrieval", opt_in: "Direct listing by opt-in" };
 const scopeLabels = { geographic_proxy: "Geographic discovery scope", related_buyer: "Wider publishing authority", exact_buyer: "Named buyer search" };
-const attention = new Set(["automated_partial", "manual_only", "permission_required", "temporarily_unavailable", "not_implemented"]);
 const scanDate = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
+const detailCellStyle = { whiteSpace: "normal", minWidth: 210, maxWidth: 320 } as const;
 
 export function CoverageMatrix() {
   const [matrix, setMatrix] = useState<Matrix | null>(null);
@@ -119,45 +118,53 @@ export function SourceRequirements() {
     return () => controller.abort();
   }, [open]);
   const rows = data?.rows.filter((source) => {
-    if (filter === "attention") return attention.has(source.classification) || Boolean(source.last_error);
+    if (filter === "attention") return hasCoverageGap(source);
     if (filter === "eligible") return source.can_resume;
-    return filter === "all" || source.classification === filter;
+    return filter === "all" || coverageState(source) === filter;
   }) ?? [];
 
-  return <Panel title="Required procurement sources">
+  return <><CanaryMonitor /><Panel title="Required procurement sources">
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>View source-completeness matrix</summary>
       {error ? <p role="alert">Required source coverage could not be loaded.</p> : null}
       {!data && !error ? <p>Checking source coverage…</p> : null}
       {data ? <>
         <p>{data.basis}</p>
-        <p>{data.totals.registered} registered · {Object.entries(automationLabels).map(([key, label]) =>
-          `${data.totals[key] ?? 0} ${label.toLowerCase()}`).join(" · ")}</p>
+        <p><strong>Discovery summary</strong> · {data.totals.registered} registered</p>
+        <div className="scan-actions" role="group" aria-label="Discovery counts">
+          {Object.entries(coverageStates).map(([key, label]) => <Badge key={key}>
+            {data.rows.filter((row) => coverageState(row) === key).length} {label}
+          </Badge>)}
+        </div>
+        <p>Discovery counts include configured routes awaiting a completed listing check.</p>
         <label>Filter procurement sources{" "}<select value={filter} onChange={(event) => setFilter(event.target.value)}>
           <option value="all">All sources</option><option value="attention">Requiring attention</option>
           <option value="eligible">Eligible remaining work</option>
-          {Object.entries(automationLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          {Object.entries(coverageStates).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
         {rows.length === 0 ? <p>No sources match this filter.</p> : null}
         <div className="table-scroll" tabIndex={0} role="region" aria-label="Source-completeness matrix">
           <table aria-label="Required procurement sources"><thead><tr>
-            <th scope="col">Source</th><th scope="col">Registry and automation</th><th scope="col">Discovery scope</th>
-            <th scope="col">Saved tenders</th><th scope="col">Evidence routes</th><th scope="col">Last successful listing check</th>
+            <th scope="col">Source</th><th scope="col">Discovery status</th><th scope="col">Discovery scope</th>
+            <th scope="col">Saved tenders</th><th scope="col">PDF retrieval</th><th scope="col">Last successful listing check</th>
           </tr></thead><tbody>{rows.map((source) => {
             const url = safeSource(source.url);
             const capabilities = source.capabilities;
-            const manual = capabilities?.coverage_mode === "manual" || capabilities?.coverage_mode === "opt_in" && !capabilities.direct_enabled
-              || ["manual_only", "shared_publication", "permission_required", "temporarily_unavailable"].includes(source.classification);
-            return <tr key={source.key}>
+            const state = coverageState(source);
+            const publicationRoutes = state === "mirror" ? mirrorRoutes(source) : sharedRoutes(source);
+            const manual = state === "manual" || state === "interactive";
+            const pdfMode = pdfRetrieval(source);
+            return <tr key={source.key} style={{ verticalAlign: "top" }}>
               <th scope="row">{url ? <a href={url} target="_blank" rel="noreferrer">{source.name}</a> : source.name}<div>{source.group}</div></th>
-              <td>{source.registered ? "Registered" : "Unregistered"} · {automationLabels[source.classification]}
-                {capabilities?.coverage_mode ? <div>{coverageLabels[capabilities.coverage_mode]}</div> : null}
-                {source.shared_with ? <div>Published through {data.rows.find((row) => row.key === source.shared_with)?.name || source.shared_with}</div> : null}
-                {source.captcha_observed ? <div>CAPTCHA observed on a checked route</div> : null}</td>
-              <td>{source.discovery_methods.join(" · ") || "No dedicated automated listing"}
+              <td><Badge tone={hasDiscoveryGap(source) ? "warn" : "neutral"}>{coverageStates[state]}</Badge>
+                {capabilities?.direct_enabled ? <div>{listingStatus(capabilities.listing_state)}</div> : null}
+                {discoveryAccessNotes(source).map((note) => <div key={note}>{note}</div>)}
+                <div>{source.registered ? "Registered" : "Unregistered"}</div>
+                {source.shared_with ? <div>Shared official publication · {data.rows.find((row) => row.key === source.shared_with)?.name || source.shared_with}</div> : null}</td>
+              <td style={detailCellStyle}>{source.discovery_methods.join(" · ") || "No dedicated automated listing"}
                 {capabilities ? <details>
                   <summary>Listing access and alternative routes</summary>
-                  <p>{labelOf(capabilities.listing_state)}{capabilities.current_restriction ? ` · ${labelOf(capabilities.current_restriction)}` : ""} · {capabilities.archive_pages_completed} saved archive pages</p>
+                  <p>{capabilities.archive_pages_completed} saved archive pages</p>
                   {capabilities.direct_enabled !== undefined ? <p>Direct listing {capabilities.direct_enabled ? "enabled" : "disabled"}{capabilities.coverage_mode === "opt_in" ? ` · Opt-in ${capabilities.direct_opt_in ? "on" : "off"}` : ""}</p> : null}
                   <p>{capabilities.search_configured ? "Search configured" : "Manual discovery"}{capabilities.buyer_scope_configured ? " · Reviewed buyer or consignee search" : ""}</p>
                   {capabilities.routes.length ? <ul>
@@ -165,7 +172,7 @@ export function SourceRequirements() {
                       const url = safeSource(route.url);
                       return <li key={JSON.stringify([route.publisher, route.method, route.query, route.parent])}>
                         <strong>{url ? <a href={url} target="_blank" rel="noreferrer">{labelOf(route.publisher)}</a> : labelOf(route.publisher)} · {route.query}</strong>
-                        <div>{labelOf(route.method)} · {labelOf(route.status)}{route.last_successful_check ? ` · ${scanDate.format(new Date(route.last_successful_check))} IST` : ""}</div>
+                        <div>{labelOf(route.method)} · {listingStatus(route.status)}{route.last_successful_check ? ` · ${scanDate.format(new Date(route.last_successful_check))} IST` : ""}</div>
                         {route.scope ? <div>{scopeLabels[route.scope]}</div> : route.publisher === "gem" && route.method === "consignee" ? <div>Geographic discovery scope</div> : null}
                         {route.matches !== null ? <div>{route.matches} saved exact buyer observations</div> : null}
                         <div>{route.limit}</div>
@@ -178,33 +185,42 @@ export function SourceRequirements() {
                 {source.method_checks.length ? <details><summary>Checks by listing method</summary><ul>
                   {source.method_checks.map((check) => <li key={check.method}>{check.method} · {check.pages_in_last_successful_scan} pages · {scanDate.format(new Date(check.last_successful_validation))} IST</li>)}
                 </ul></details> : null}
+                {publicationRoutes.length ? <ul aria-label="Official publication routes">{publicationRoutes.map((route) => {
+                  const href = safeSource(route.url);
+                  return <li key={`${route.publisher}:${route.method}:${route.query}`}>
+                    {href ? <a href={href} target="_blank" rel="noreferrer">{labelOf(route.publisher)} · {route.query}</a> : route.query}
+                    {` · ${listingStatus(route.status)}`}
+                  </li>;
+                })}</ul> : null}
                 {source.limits.length ? <details><summary>Scope and limits</summary>
                   <ul>{source.limits.map((limit) => <li key={limit}>{limit}</li>)}</ul>
-                </details> : null}
-                {manual ? <details><summary>Open portal and import tender</summary>
-                  <p>Use the official tender or procurement section. Search by issuing authority, tender reference or equipment name where the portal provides those filters. Check the original and any corrigenda.</p>
-                  <p>{source.manual_check_date ? `Manual source review ${source.manual_check_date} IST.` : "No dated manual check is recorded."} {source.unresolved_tasks} outstanding assistance tasks.</p>
+                </details> : null}</td>
+              <td>{source.candidates} candidates · {source.confirmed_equipment} confirmed equipment · {source.verified_active} verified active</td>
+              <td style={detailCellStyle}><Badge>{pdfMode}</Badge>
+                {source.document_route ? <div>Reviewed automated original route</div> : null}
+                {source.primary_source_originals_saved ? <div>Official original saved on a tender attributed to this source</div>
+                  : <div>No saved official original attributed to this source</div>}
+                {source.corrigendum_route ? <div>Supported corrigendum checks</div> : null}
+                {manual || !source.document_route ? <details><summary>{manual ? "Open portal and import tender" : "Download and import PDF"}</summary>
+                  <p>Use the official tender page to save the original and any corrigenda. Import the files in the review queue.</p>
+                  {manual ? <p>{source.manual_check_date ? `Manual source review ${source.manual_check_date} IST.` : "No dated manual check is recorded."} {source.unresolved_tasks} outstanding assistance tasks.</p> : null}
                   <div className="scan-actions">
                     {url ? <a className="text-link" href={url} target="_blank" rel="noreferrer">Open official portal</a> : null}
                     <TextLink to="review-queue">Import downloaded tender</TextLink>
                   </div>
-                </details> : null}</td>
-              <td>{source.candidates} candidates · {source.confirmed_equipment} confirmed equipment · {source.verified_active} verified active</td>
-              <td>{source.document_route ? "Reviewed original route" : "Manual evidence"}
-                {source.primary_source_originals_saved ? <div>Official original saved on a tender attributed to this source</div> : null}
-                {source.corrigendum_route ? <div>Supported corrigendum checks</div> : null}
+                </details> : null}
                 {source.capabilities && Object.keys(source.capabilities.tenders_with_evidence).length ? <details>
                   <summary>Evidence saved on attributed tenders</summary>
                   <ul>{Object.entries(source.capabilities.tenders_with_evidence).map(([field, total]) =>
                     <li key={field}>{labelOf(field)} · {total}</li>)}</ul>
                 </details> : null}</td>
-              <td>{source.last_successful_validation ? `${scanDate.format(new Date(source.last_successful_validation))} IST` : "No completed listing checkpoint"}
+              <td style={detailCellStyle}>{source.last_successful_validation ? `${scanDate.format(new Date(source.last_successful_validation))} IST` : "No completed listing checkpoint"}
                 {source.last_error ? <div>{source.last_error}</div> : null}
-                {source.next_action ? <div>{source.next_action}</div> : null}</td>
+                {source.next_action && hasCoverageGap(source) ? <div>{source.next_action}</div> : null}</td>
             </tr>;
           })}</tbody></table>
         </div>
       </> : null}
     </details>
-  </Panel>;
+  </Panel></>;
 }

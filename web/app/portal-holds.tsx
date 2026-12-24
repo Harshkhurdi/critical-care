@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Badge, Empty, Panel, labelOf, safeSource } from "./dashboard-ui";
+import { coverageStates } from "./coverage-state";
 import { holdRequest, RouteHoldActions, type HoldActionResult, type HoldTarget } from "./portal-hold-actions";
 
 type HeldRoute = HoldTarget & {
@@ -35,6 +36,40 @@ type PortalHold = {
   required_action: string;
   routes: HeldRoute[];
 };
+
+type NicRoute = {
+  host: string;
+  source_key: string;
+  page_key: string;
+  method: string;
+  hold_reason: string | null;
+  next_allowed: string | null;
+  assisted_at: string | null;
+  cleared_at: string | null;
+};
+
+function NicRoutes({ routes }: { routes: NicRoute[] }) {
+  const hosts = [...new Set(routes.map((route) => route.host))];
+  const held = routes.filter((route) => route.hold_reason).length;
+  return <details>
+    <summary>NIC checkpoints across {hosts.length} hosts · {held} held · {routes.length - held} without a recorded hold</summary>
+    <p>These are current entry routes. Every request still requires publisher checks and host pacing.
+      A human capture saves one listing and leaves automated access unchanged.</p>
+    {hosts.map((host) => <details key={host}>
+      <summary>{host}</summary>
+      <ul>{routes.filter((route) => route.host === host).map((route) =>
+        <li key={route.source_key + "/" + route.page_key}>
+          <strong>{route.source_key} · {route.page_key}</strong> · {route.method} ·{" "}
+          <Badge tone={route.hold_reason ? "warn" : "neutral"}>
+            {route.hold_reason ? "Held · " + labelOf(route.hold_reason) : "No recorded hold"}
+          </Badge>
+          {isCoolingDown(route.next_allowed) && <div>Host pacing until {timeLabel(route.next_allowed)}</div>}
+          {route.cleared_at && <div>Last successful route check {timeLabel(route.cleared_at)}</div>}
+          {route.assisted_at && <div>Last human capture {timeLabel(route.assisted_at)}</div>}
+        </li>)}</ul>
+    </details>)}
+  </details>;
+}
 
 const indiaTime = new Intl.DateTimeFormat("en-IN", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata",
@@ -110,6 +145,7 @@ function RevalidateRoute({ hold, onResult }: { hold: PortalHold; onResult: (resu
 
 export function PortalHolds({ onActionSuccess }: { onActionSuccess: () => void }) {
   const [holds, setHolds] = useState<PortalHold[] | null>(null);
+  const [nicRoutes, setNicRoutes] = useState<NicRoute[]>([]);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<HoldActionResult | null>(null);
@@ -130,9 +166,9 @@ export function PortalHolds({ onActionSuccess }: { onActionSuccess: () => void }
       try {
         const response = await fetch("/backend/portal-holds", { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error();
-        const report = await response.json() as { holds: PortalHold[] };
+        const report = await response.json() as { holds: PortalHold[]; nic_routes?: NicRoute[] };
         if (!Array.isArray(report.holds)) throw new Error();
-        if (current) { setHolds(report.holds); setError(""); }
+        if (current) { setHolds(report.holds); setNicRoutes(report.nic_routes ?? []); setError(""); }
       } catch {
         if (current) setError("Portal holds could not be refreshed.");
       } finally {
@@ -147,6 +183,7 @@ export function PortalHolds({ onActionSuccess }: { onActionSuccess: () => void }
     action={<button className="button" type="button" onClick={refresh}>Refresh holds</button>}>
     {error ? <p role="alert">{error}</p> : null}
     {result ? <p role={result.failed ? "alert" : "status"}>{result.message}</p> : null}
+    {nicRoutes.length && !error ? <NicRoutes routes={nicRoutes} /> : null}
     {!holds?.length ? <Empty title={error ? "Access diagnostics unavailable" : holds ? "No recorded portal holds" : "Loading portal holds"}>
       Portal restrictions and authorized route checks appear here.
     </Empty> : <ul className="scan-assistance-list">
@@ -156,7 +193,9 @@ export function PortalHolds({ onActionSuccess }: { onActionSuccess: () => void }
         const url = safeSource(affectedRoute?.url ?? hold.url ?? null);
         return <li key={JSON.stringify([hold.host, hold.restriction_scope, hold.source_key ?? affectedRoute?.source_key,
           hold.page_key ?? affectedRoute?.page_key, hold.url ?? affectedRoute?.url, hold.method ?? affectedRoute?.method])}>
-        <div className="scan-assistance-header"><strong>{hold.host}</strong><Badge tone="warn">{labelOf(hold.block_code)}</Badge></div>
+        <div className="scan-assistance-header"><strong>{hold.host}</strong><span>
+          <Badge tone="warn">{coverageStates[hold.routes.some((route) => route.supports_assisted_session || route.supports_revalidation) ? "interactive" : "manual"]}</Badge>{" "}<Badge tone="warn">{labelOf(hold.block_code)}</Badge>
+        </span></div>
         <dl className="scan-facts">
           <div><dt>Restriction</dt><dd>{routeOnly ? "Listing route" : "Host-wide"}</dd></div>
           {routeOnly ? <div><dt>Affected route</dt><dd>{affectedRoute?.source_key ?? hold.source_key} · {affectedRoute?.page_key ?? hold.page_key}</dd></div> : null}

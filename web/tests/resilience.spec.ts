@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Health, Overview } from "../app/dashboard-types";
 
 const scanId = "61f847fd-ccd1-42f6-b2e1-39977fc16bb0";
 const sessionId = "3ebc9bd0-4ddd-4c95-b64a-6557fd409ca4";
@@ -8,6 +9,10 @@ const target = { scan_id: scanId, source_key: "portal-one", page_key: "latest-ho
 const otherTarget = { ...target, source_key: "portal-two" };
 const probePath = `**/backend/portal-holds/${host}/test-and-clear`;
 const assistedPath = `**/backend/portal-holds/${host}/assisted-session`;
+const health = { status: "ready", checks: [] } satisfies Health;
+const overview = {
+  counts: {}, categories: [], regions: [], sources: [], tenders: [], buckets: { discovered: 0 },
+} satisfies Overview;
 
 function routeHold(checkpoint: typeof target, probeAfter: string | null = null) {
   const route = {
@@ -24,6 +29,8 @@ function routeHold(checkpoint: typeof target, probeAfter: string | null = null) 
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/backend/**", (route) => route.fulfill({ status: 503, json: { detail: "Unmocked backend route." } }));
+  await page.route("**/backend/health", (route) => route.fulfill({ json: health }));
+  await page.route("**/backend/overview", (route) => route.fulfill({ json: overview }));
   await page.route("**/backend/assistance", (route) => route.fulfill({ json: { tasks: [] } }));
   await page.route("**/backend/scans/latest", (route) => route.fulfill({ json: { scan: null } }));
 });
@@ -144,4 +151,56 @@ test("starts HITES reconciliation from a saved parent and shows the linked follo
   await report.getByRole("button", { name: "Start targeted reconciliation" }).click();
   await expect(report).toHaveCount(0);
   await expect(page.getByText(/Reconciles scan/)).toContainText(scanId);
+});
+
+test("distinguishes direct, mirror, interactive and manual coverage", async ({ page }) => {
+  const base = {
+    group: "Reviewed sources", registered: true, url: "https://example.gov.in/tenders",
+    classification: "automated_partial", shared_with: null, manual_check_date: null,
+    unresolved_tasks: 0, scan_scope: null, scan_started_at: null, expected_pages: 0, completed_pages: 0,
+    remaining_pages: 0, can_resume: false, candidates: 0, confirmed_equipment: 0, verified_active: 0,
+    last_error: null, next_action: null, discovery_methods: [], pagination_observed: false,
+    document_route: true, primary_source_originals_saved: false, corrigendum_route: false, captcha_observed: false,
+    last_successful_validation: null, limits: [], method_checks: [],
+  };
+  const cap = {
+    search_configured: true, buyer_scope_configured: false, listing_state: "available",
+    current_restriction: null, archive_pages_completed: 0, routes: [], tenders_with_evidence: {},
+  };
+  const mirror = {
+    publisher: "gem", method: "buyer", query: "Reviewed buyer", parent: null,
+    url: "https://bidplus.gem.gov.in/advance-search", status: "observed", last_successful_check: null,
+    matches: 1, listing_pages: 1, limit: "Verify original and delivery separately.",
+  };
+  const rows = [
+    { ...base, key: "gem", name: "Direct source", capabilities: { ...cap, direct_enabled: true } },
+    { ...base, key: "mirror", name: "Mirror source", capabilities: { ...cap, direct_enabled: false, routes: [mirror] } },
+    { ...base, key: "interactive", name: "Interactive source", captcha_observed: true,
+      capabilities: { ...cap, direct_enabled: true, listing_state: "blocked", current_restriction: "CAPTCHA_REQUIRED" } },
+    { ...base, key: "manual", name: "Manual source", classification: "manual_only", capabilities: { ...cap, direct_enabled: false } },
+  ];
+  await page.route("**/backend/coverage/sources", (route) => route.fulfill({ json: {
+    rows, totals: { registered: 4 }, basis: "Reviewed fixture",
+  } }));
+  await page.route("**/backend/coverage/matrix", (route) => route.fulfill({ json: { rows: [], scope_scan: null, basis: "Reviewed fixture" } }));
+  await page.route("**/backend/coverage/canaries", (route) => route.fulfill({ json: {
+    sources: [{ key: "hnbumu", name: "University", state: "reachable", detail: "Readable listing",
+      scope: "Public register", last_checked_at: failureDate, recovered: true, mirrors: [] }],
+    alerts: [{ key: "hnbumu", kind: "recovered", message: "The public listing recovered.",
+      scan_id: scanId, at: failureDate }], automatic_enabled: false, next_due_at: null,
+  } }));
+  await page.goto("/#coverage");
+  await expect(page.getByText("The public listing recovered.")).toBeVisible();
+  await page.getByText("View source-completeness matrix", { exact: true }).click();
+  const table = page.getByRole("table", { name: "Required procurement sources" });
+  for (const [name, badge] of [
+    ["Direct source", "Direct Automated"], ["Mirror source", "Covered via GeM/NIC"],
+    ["Interactive source", "Interactive Handoff"], ["Manual source", "Manual Only"],
+  ]) {
+    await expect(table.getByRole("row", { name: new RegExp(name) })).toContainText(badge);
+  }
+  const mirrored = table.getByRole("row", { name: /Mirror source/ });
+  await expect(mirrored.getByRole("list", { name: "Official publication routes" }).getByRole("link")).toHaveAttribute("href", mirror.url);
+  await expect(mirrored.getByText("Open portal and import tender")).toHaveCount(0);
+  await expect(table.getByRole("row", { name: /Manual source/ }).getByText("Open portal and import tender")).toBeVisible();
 });

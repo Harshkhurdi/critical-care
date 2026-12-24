@@ -36,6 +36,7 @@ const actions = [
   ["process", "Process Eligible Attachments"],
   ["resume", "Resume Remaining Attachments"], ["retry_failed", "Retry Failed Attachments"],
   ["recover_supported", "Recover Supported Attachments"],
+  ["run_local_ocr", "Run Local OCR on Manual PDFs"],
   ["reprocess_extracted_manual", "Reprocess Extracted Manual Attachments"],
   ["deduplicate", "Consolidate Exact Duplicate Reviews"],
 ] as const;
@@ -191,6 +192,8 @@ export function AttachmentMonitor() {
         setNotice({ message: `${count(result.resolved)} exact duplicate reviews consolidated.` });
       } else if (result.inspected !== undefined) {
         setNotice({ message: `${count(result.inspected)} saved originals checked. ${count(result.added)} linked files added.` });
+      } else if (action === "run_local_ocr") {
+        setNotice({ message: result.queued ? `${count(result.queued)} saved PDFs queued for English and Hindi OCR.` : "No saved PDFs are eligible for this OCR batch." });
       } else if (action === "reprocess_extracted_manual") {
         setNotice({ message: `${count(result.queued)} extracted attachments queued for reprocessing.` });
       } else {

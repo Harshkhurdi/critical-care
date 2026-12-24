@@ -11,13 +11,15 @@ const labels = {
   resume_incomplete: "Resume Incomplete Verification",
   verify_closest: "Verify Closest Candidates",
   reprocess_saved: "Reprocess Saved Documents",
+  reprocess_originals: "Reprocess Saved Originals",
+  refresh_stale: "Refresh Stale Open Tenders",
 } as const;
 type Action = keyof typeof labels;
 const singleActions = ["verify", "recheck_status", "recheck_corrigenda"] as const;
-const batchActions = ["verify_eligible", "verify_closest", "retry_failures", "resume_incomplete", "reprocess_saved"] as const;
+const batchActions = ["verify_eligible", "verify_closest", "retry_failures", "resume_incomplete", "refresh_stale", "reprocess_originals"] as const;
 const states = ["queued", "running", "complete", "partial", "blocked", "failed"] as const;
 type State = (typeof states)[number];
-const stageLabels = {
+export const stageLabels = {
   document: "Original tender document",
   related: "Linked notice or amendment",
   bilaspur_listing: "AIIMS Bilaspur listing",
@@ -29,6 +31,12 @@ const stageLabels = {
   chamba_submission: "Chamba submission window",
   hll_listing: "HLL listing",
   jammu_listing: "AIIMS Jammu institutional listing",
+  skims_listing: "SKIMS listing",
+  hmscl_listing: "HMSCL listing",
+  amritsar_listing: "GMC Amritsar listing",
+  garhwal_listing: "GMC Srinagar Garhwal listing",
+  gmsh_listing: "GMSH Sector 16 listing",
+  nerchowk_listing: "SLBSGMCH Nerchowk listing",
 } as const;
 type StageState = State | "excluded" | "not_reached";
 type Stage = { kind: keyof typeof stageLabels; state: StageState; code: string | null; detail: string };
@@ -190,7 +198,7 @@ export function VerificationJobs({ tenderId, tenderLabels, onFinished }: {
     try {
       const response = await fetch("/backend/verification/jobs", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000),
-        body: JSON.stringify({ action, ...(action === "verify_closest" ? { limit: 20 } : {}), ...(tenderId ? { tender_id: tenderId } : {}) }),
+        body: JSON.stringify({ action, ...(["verify_closest", "refresh_stale", "reprocess_originals"].includes(action) ? { limit: 20 } : {}), ...(tenderId ? { tender_id: tenderId } : {}) }),
       });
       const { queued, eligible } = await jobResponse<{ queued: number; eligible: number }>(response);
       const jobText = queued === 1 ? "job" : "jobs";

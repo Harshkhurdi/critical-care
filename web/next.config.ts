@@ -12,9 +12,12 @@ const config: NextConfig = {
     return [
       { source: "/backend/health", destination: `${apiUrl}/health` },
       { source: "/backend/overview", destination: `${apiUrl}/overview` },
+      { source: "/backend/overview/summary", destination: `${apiUrl}/overview/summary` },
       { source: "/backend/insights", destination: `${apiUrl}/insights` },
       { source: "/backend/coverage/matrix", destination: `${apiUrl}/coverage/matrix` },
       { source: "/backend/coverage/sources", destination: `${apiUrl}/coverage/sources` },
+      { source: "/backend/coverage/canaries", destination: `${apiUrl}/coverage/canaries` },
+      { source: "/backend/coverage/canaries/check", destination: `${apiUrl}/coverage/canaries/check` },
       { source: "/backend/verification/jobs", destination: `${apiUrl}/verification/jobs` },
       { source: "/backend/verification/gaps", destination: `${apiUrl}/verification/gaps` },
       { source: "/backend/attachments", destination: `${apiUrl}/attachments` },

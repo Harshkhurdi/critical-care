@@ -1,6 +1,7 @@
 import { Activity, ArrowUpRight, Copy, Download, Layers3, Pause, Play, Radar, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Empty, Panel, TextLink, count, labelOf, safeSource, statusTone, type Source } from "./dashboard-ui";
+import { coverageState, coverageStates, hasCoverageGap, mirrorRoutes, type CoverageSource } from "./coverage-state";
 
 type ChangedReference = { key: string; reference: string };
 type PageDrift = {
@@ -565,7 +566,7 @@ function ReconciliationPreview({ source, parent, busy, onClose, onStart }: {
   </div>;
 }
 
-function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSource; registry?: Source; workspace: Workspace }) {
+function SourceRecoveryRow({ source, registry, coverage, workspace }: { source?: ScanSource; registry?: Source; coverage?: CoverageSource; workspace: Workspace }) {
   const [copyStatus, setCopyStatus] = useState("");
   const [reconcileScanId, setReconcileScanId] = useState<string | null>(null);
   const name = source?.name ?? registry?.name;
@@ -573,6 +574,7 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
   const planned = Boolean(source && source.pages_total > 0);
   const status = planned ? source?.status : registry?.status ?? source?.status;
   if (!name || !status) return null;
+  const connectorState = coverage ? coverageState(coverage) : planned ? "direct" : null;
   const canAct = !workspace.busy && !workspace.loadError;
   const previewOpen = Boolean(reconcileScanId && reconcileScanId === workspace.scan?.id);
   const lastSuccess = source?.pages?.flatMap((page) => page.completed_at ? [page.completed_at] : [])
@@ -617,7 +619,7 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
           <span className="scan-source-name"><strong>{name}</strong>
             <small>{source && planned ? `${count(source.pages_completed)} / ${count(source.pages_total)} pages completed · ${count(source.pages_remaining)} pages remaining` : "Outside the latest scan plan"}</small>
           </span>
-          <ScanStatus status={status} />
+          <span>{connectorState ? <Badge tone={coverage && hasCoverageGap(coverage) ? "warn" : "neutral"}>{coverageStates[connectorState]}</Badge> : null} <ScanStatus status={status} /></span>
         </summary>
         <div className="scan-source-content">
           {registry?.region ? <p>{registry.region}</p> : null}
@@ -652,7 +654,10 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
             }}>Rescan Supported Pages</button> : null}
             {source?.can_reconcile && source.reconciliation_pages?.length && !previewOpen ? <button className="button" type="button" disabled={!canAct} onClick={() => setReconcileScanId(workspace.scan?.id ?? null)}>Reconcile Changed Results</button> : null}
             {planned ? <button className="button" type="button" onClick={() => void copyDiagnostic()}><Copy size={15} aria-hidden />Copy Diagnostic Report</button> : null}
-            {url ? <a className="button" href={url} target="_blank" rel="noreferrer">Open Official Portal<ArrowUpRight size={15} aria-hidden /></a> : null}
+            {coverage && connectorState === "mirror" ? mirrorRoutes(coverage).map((route) => {
+              const href = safeSource(route.url);
+              return href ? <a className="button" key={`${route.publisher}:${route.query}`} href={href} target="_blank" rel="noreferrer">{labelOf(route.publisher)} · {route.query}<ArrowUpRight size={15} aria-hidden /></a> : null;
+            }) : url ? <a className="button" href={url} target="_blank" rel="noreferrer">Open Official Portal<ArrowUpRight size={15} aria-hidden /></a> : null}
             {status === "blocked_captcha" ? <TextLink to="assistance">Review CAPTCHA Tasks</TextLink> : null}
             <small role="status">{copyStatus}</small>
           </div>
@@ -670,13 +675,22 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
 }
 
 function ScanSources({ workspace, registry = [] }: { workspace: Workspace; registry?: Source[] }) {
+  const [coverage, setCoverage] = useState<CoverageSource[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/backend/coverage/sources", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => { if (response.ok) { const data = await response.json(); if (Array.isArray(data.rows)) setCoverage(data.rows); } })
+      .catch(() => { /* Listing checkpoints remain available independently of coverage. */ });
+    return () => controller.abort();
+  }, []);
+  const coverageRegistry = new Map(coverage.map((source) => [source.key, source]));
   const planned = workspace.scan?.sources ?? [];
   const sourceRegistry = new Map(registry.map((source) => [source.key, source]));
   const scanned = new Set(planned.map((source) => source.key));
   return (
     <ul className="scan-source-list">
-      {planned.map((source) => <SourceRecoveryRow key={source.key} source={source} registry={sourceRegistry.get(source.key)} workspace={workspace} />)}
-      {registry.filter((source) => !scanned.has(source.key)).map((source) => <SourceRecoveryRow key={source.key} registry={source} workspace={workspace} />)}
+      {planned.map((source) => <SourceRecoveryRow key={source.key} source={source} registry={sourceRegistry.get(source.key)} coverage={coverageRegistry.get(source.key)} workspace={workspace} />)}
+      {registry.filter((source) => !scanned.has(source.key)).map((source) => <SourceRecoveryRow key={source.key} registry={source} coverage={coverageRegistry.get(source.key)} workspace={workspace} />)}
     </ul>
   );
 }
